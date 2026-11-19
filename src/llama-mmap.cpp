@@ -289,15 +289,16 @@ struct llama_file::impl {
                         continue;  // Interrupted by signal, retry
                     }
                     // Fallback to std::fread in case the DMA controller cannot access the buffer
-                    if (errno == EFAULT || errno == EINVAL) {
-                        LLAMA_LOG_WARN("%s: Falling back to buffered IO due to %s\n", __func__, strerror(errno));
-                        auto curr_off = tell();
+                    if (errno == EFAULT || errno == EINVAL || errno == EIO) {
+                        LLAMA_LOG_WARN("%s: file '%s' falling back to buffered I/O due to %s\n",
+                                       __func__, fname.c_str(), strerror(errno));
+                        const size_t read_offset = tell();
                         close(fd);
                         fd = -1;
                         alignment = 1;
                         init_fp("rb");
-                        seek(curr_off, SEEK_SET);
-                        read_raw_unsafe(ptr, len);
+                        seek(read_offset, SEEK_SET);
+                        read_raw_unsafe(static_cast<char *>(ptr) + bytes_read, to_read);
                         return;
                     }
                     throw std::runtime_error(format("read error: %s", strerror(errno)));
