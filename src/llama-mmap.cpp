@@ -5,7 +5,6 @@
 #include "ggml.h"
 
 #include <cstring>
-#include <climits>
 #include <cstdlib>
 #include <stdexcept>
 #include <cerrno>
@@ -31,9 +30,6 @@
         #define NOMINMAX
     #endif
     #include <windows.h>
-    #ifndef PATH_MAX
-        #define PATH_MAX MAX_PATH
-    #endif
     #include <io.h>
 #endif
 
@@ -910,8 +906,4 @@ void llama_prefetch(llama_memory_ranges mr) {
 #else
     GGML_UNUSED(mr);
 #endif
-}
-
-size_t llama_path_max() {
-    return PATH_MAX;
 }
