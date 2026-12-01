@@ -1,6 +1,8 @@
 import pytest
 import requests
+import signal
 import socket
+import sys
 from utils import *
 
 server = ServerPreset.tinyllama2()
@@ -98,8 +100,8 @@ def test_server_slots():
 def test_load_split_model():
     global server
     server.offline = False
-    server.model_hf_repo = "ggml-org/models"
-    server.model_hf_file = "tinyllamas/split/stories15M-q8_0-00001-of-00003.gguf"
+    server.model_hf_repo = "ggml-org-dev/stories15M"
+    server.model_hf_file = "split/stories15M-q8_0-00001-of-00003.gguf"
     server.model_alias = "tinyllama-split"
     server.start()
     res = server.make_request("POST", "/completion", data={
@@ -159,3 +161,32 @@ def test_server_models_sse_single_model():
     assert event["event"] == "status_change"
     assert event["data"]["status"] == "loaded"
     assert event["data"]["info"]["id"] == model_id
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console control event")
+def test_server_ctrl_break():
+    global server
+    server.share_console = True
+    server.start()
+    server.process.send_signal(signal.CTRL_BREAK_EVENT)
+    # exit code 0 means a clean shutdown, the default handler would end it with STATUS_CONTROL_C_EXIT
+    assert server.process.wait(timeout=60) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal")
+def test_server_sigterm_during_request():
+    global server
+    server.n_slots = 1
+    server.n_ctx = 131072
+    server.n_predict = -1
+    server.start()
+    stream = server.make_stream_request("POST", "/completion", data={
+        "prompt": "Once upon a time",
+        "ignore_eos": True,
+        "stream": True,
+    })
+    next(stream)
+    server.process.send_signal(signal.SIGTERM)
+    # the client keeps the connection open, so the HTTP thread must not wait for a result forever
+    assert server.process.wait(timeout=10) == 0
+    stream.close()
