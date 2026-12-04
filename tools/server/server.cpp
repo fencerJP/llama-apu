@@ -12,15 +12,15 @@
 #include "fit.h"
 #include "llama.h"
 #include "log.h"
-#include "optimize.h"
 
 #include <algorithm>
 #include <atomic>
 #include <clocale>
-#include <cstring>
 #include <exception>
+#include <mutex>
 #include <signal.h>
 #include <thread> // for std::thread::hardware_concurrency
+#include <unordered_map>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -29,15 +29,26 @@
 static std::function<void(int)> shutdown_handler;
 static std::atomic_flag is_terminating = ATOMIC_FLAG_INIT;
 
-static inline void signal_handler(int signal) {
+#if !defined (_WIN32)
+// shutdown_handler locks mutexes, so it cannot run inside a signal handler
+// the signal handler wakes up server_signal_handlers, which calls shutdown_handler
+// never freed, so a late signal cannot use a destroyed waiter
+static server_fd_waiter * signal_waiter = nullptr;
+static std::atomic<int> signal_received{0};
+#endif
+
+static void signal_handler(int signal) {
     if (is_terminating.test_and_set()) {
         // in case it hangs, we can force terminate the server by hitting Ctrl+C twice
         // this is for better developer experience, we can remove when the server is stable enough
-        fprintf(stderr, "Received second interrupt, terminating immediately.\n");
-        exit(1);
+        server_signal_exit("Received second interrupt, terminating immediately.\n");
     }
-
+#if defined (_WIN32)
+    // the console handler runs on its own thread, so it can call shutdown_handler directly
     shutdown_handler(signal);
+#else
+    server_signal_notify(*signal_waiter, signal_received, signal);
+#endif
 }
 
 // how the server is run; everything is on when it is the llama-server binary
@@ -280,7 +291,7 @@ static bool server_setup_features(
         warn_names.push_back("peer-to-peer tunnel (llama-connect, experimental)");
     }
 
-    // CORS proxy (EXPERIMENTAL, only used by the Web UI for MCP)
+    // CORS proxy (EXPERIMENTAL, only used by Llama Chat for MCP)
     if (params.ui_mcp_proxy) {
         ctx_http.get ("/cors-proxy",      ex_wrapper(proxy_make_handler("GET",  params.ui_mcp_proxy_allow_private_urls)));
         ctx_http.post("/cors-proxy",      ex_wrapper(proxy_make_handler("POST", params.ui_mcp_proxy_allow_private_urls)));
@@ -342,21 +353,50 @@ static bool server_setup_features(
     return true;
 }
 
-static void server_install_signal_handlers() {
+// must be declared after the variables used by shutdown_handler, so the thread is joined before they are destroyed
+struct server_signal_handlers {
+    std::thread th;
+    std::atomic<bool> stopping{false};
+
+    void install() {
 #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
-    struct sigaction sigint_action;
-    sigint_action.sa_handler = signal_handler;
-    sigemptyset (&sigint_action.sa_mask);
-    sigint_action.sa_flags = 0;
-    sigaction(SIGINT, &sigint_action, NULL);
-    sigaction(SIGTERM, &sigint_action, NULL);
+        if (signal_waiter == nullptr) {
+            signal_waiter = new server_fd_waiter();
+        }
+        th = std::thread([this]() {
+            std::vector<bool> ready;
+            while (!stopping.load()) {
+                signal_waiter->wait({}, ready, -1);
+                const int signal = signal_received.exchange(0);
+                if (signal != 0) {
+                    shutdown_handler(signal);
+                }
+            }
+        });
+        struct sigaction sigint_action;
+        sigint_action.sa_handler = signal_handler;
+        sigemptyset (&sigint_action.sa_mask);
+        sigint_action.sa_flags = 0;
+        sigaction(SIGINT, &sigint_action, NULL);
+        sigaction(SIGTERM, &sigint_action, NULL);
 #elif defined (_WIN32)
-    auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {
-        return (ctrl_type == CTRL_C_EVENT) ? (signal_handler(SIGINT), true) : false;
-    };
-    SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(console_ctrl_handler), true);
+        auto console_ctrl_handler = +[](DWORD ctrl_type) -> BOOL {
+            return (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT) ? (signal_handler(SIGINT), true) : false;
+        };
+        SetConsoleCtrlHandler(reinterpret_cast<PHANDLER_ROUTINE>(console_ctrl_handler), true);
 #endif
-}
+    }
+
+    ~server_signal_handlers() {
+#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+        if (th.joinable()) {
+            stopping.store(true);
+            signal_waiter->wake();
+            th.join();
+        }
+#endif
+    }
+};
 
 // once the HTTP server listens: log the addresses and spawn llama-connect if asked, so the port is
 // bound and the child startup health check reaches us. the destructor of connect_proc stops it
@@ -611,8 +651,9 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         return 1;
     }
 
+    server_signal_handlers sig_handlers;
     if (opts.install_signal_handlers) {
-        server_install_signal_handlers();
+        sig_handlers.install();
     }
 
     server_connect connect_proc;
@@ -784,8 +825,9 @@ static int server_run_instance(common_params & params, server_role & role, commo
         ctx_server.terminate();
     };
 
+    server_signal_handlers sig_handlers;
     if (opts.install_signal_handlers) {
-        server_install_signal_handlers();
+        sig_handlers.install();
     }
 
     server_connect connect_proc;
@@ -866,12 +908,6 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
 }
 
 int llama_server(int argc, char ** argv) {
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (strcmp(argv[i], "--optimization-test-worker") == 0) {
-            return common_run_optimization_worker(argv[i + 1]);
-        }
-    }
-
     server_role role;
 
     std::setlocale(LC_NUMERIC, "C");
@@ -898,14 +934,6 @@ int llama_server(int argc, char ** argv) {
 
     llama_backend_init();
     llama_numa_init(params.numa);
-
-    if (params.optimization_test) {
-        const int rc = common_run_optimization_test(params, argc > 0 ? argv[0] : "llama-server");
-        server_stream_session_manager_stop();
-        llama_backend_free();
-        common_log_flush(common_log_main());
-        return rc;
-    }
 
     const int result = server_run(params, argc, argv, role, server_run_opts{});
     common_log_flush(common_log_main());
