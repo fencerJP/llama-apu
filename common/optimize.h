@@ -35,6 +35,7 @@ struct common_model_profile {
     uint32_t n_ctx_train                = 0;
     uint64_t expert_bytes_total         = 0;
     uint64_t non_expert_bytes           = 0;
+    uint64_t engram_bytes               = 0;
     uint64_t min_expert_slice_bytes     = 0;
     uint64_t avg_expert_slice_bytes     = 0;
     bool     has_ple_engram             = false;

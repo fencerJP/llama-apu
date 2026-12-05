@@ -1390,6 +1390,14 @@ static std::string select_profile_key(const common_model_profile & profile, size
     return "dense.large";
 }
 
+bool is_engram_tensor_name(const char * tname) {
+    if (!tname) {
+        return false;
+    }
+    return std::strstr(tname, "per_layer_token_embd") != nullptr ||
+           std::strstr(tname, ".engram_") != nullptr;
+}
+
 } // namespace
 
 common_model_profile common_probe_model_profile(const std::string & path) {
@@ -1567,10 +1575,14 @@ common_model_profile common_probe_model_profile(const std::string & path) {
             }
             const size_t tsize = gguf_get_tensor_size(sc, i);
             const char * tname = gguf_get_tensor_name(sc, i);
-            if (tname && strstr(tname, "per_layer_token_embd") != nullptr && tsize >= (4ULL << 30)) {
-                p.has_ple_engram = true;
-            }
-            if (is_routed_expert_tensor(tname)) {
+            if (is_engram_tensor_name(tname)) {
+                if (tname && strstr(tname, "per_layer_token_embd") != nullptr) {
+                    p.has_ple_engram = true;
+                }
+                if (p.engram_bytes <= UINT64_MAX - tsize) {
+                    p.engram_bytes += tsize;
+                }
+            } else if (is_routed_expert_tensor(tname)) {
                 if (p.expert_bytes_total <= UINT64_MAX - tsize) {
                     p.expert_bytes_total += tsize;
                 }
@@ -2498,7 +2510,7 @@ bool common_optimize_settings_apply(common_params & params) {
 
     const uint64_t resident_bytes = (uses_dynamic_moe && profile.non_expert_bytes > 0)
         ? profile.non_expert_bytes
-        : profile.file_size_bytes;
+        : (profile.file_size_bytes > profile.engram_bytes ? profile.file_size_bytes - profile.engram_bytes : profile.file_size_bytes);
     auto kv_fits_vram = [&](ggml_type tk, ggml_type tv) -> bool {
         if (live_avail == 0) {
             return true;

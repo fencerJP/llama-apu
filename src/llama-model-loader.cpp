@@ -1192,6 +1192,21 @@ static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hpara
     return nullptr;
 }
 
+static bool is_engram_tensor(llm_tensor tn) {
+    switch (tn) {
+        case LLM_TENSOR_PER_LAYER_TOKEN_EMBD:
+        case LLM_TENSOR_ENGRAM_KV:
+        case LLM_TENSOR_ENGRAM_GATE:
+        case LLM_TENSOR_ENGRAM_KV_B:
+        case LLM_TENSOR_ENGRAM_LOOKUP_NORM:
+        case LLM_TENSOR_ENGRAM_PRE_GAMMA:
+        case LLM_TENSOR_ENGRAM_HC_SCALE:
+            return true;
+        default:
+            return false;
+    }
+}
+
 ggml_backend_buffer_type_t llama_model_loader::lazy_read::buft() {
     auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (!cpu_dev) {
@@ -1431,6 +1446,46 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
         }
 
+        bool is_engram_routed = false;
+        // Route Engram tensors automatically to plain CPU System RAM (not GPU VRAM or pinned host buffers)
+        // unless explicitly overridden via tensor_buft_overrides (-ot).
+        if (!buft && is_engram_tensor(tn_tensor)) {
+            buft_list_t sysram_buft_list;
+            if (buft_list_cpu) {
+                for (const auto & cur : *buft_list_cpu) {
+                    if (cur.first && ggml_backend_dev_type(cur.first) == GGML_BACKEND_DEVICE_TYPE_CPU &&
+                            cur.second != ggml_backend_dev_host_buffer_type(cur.first)) {
+                        sysram_buft_list.push_back(cur);
+                    }
+                }
+            }
+            if (!sysram_buft_list.empty()) {
+                buft = select_weight_buft(hparams, t_meta, scale_meta, op, &sysram_buft_list);
+            }
+            if (!buft) {
+                auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+                if (!cpu_dev) {
+                    throw std::runtime_error("no CPU backend found");
+                }
+                buft = ggml_backend_dev_buffer_type(cpu_dev);
+            }
+            is_engram_routed = true;
+            if (tn_tensor == LLM_TENSOR_PER_LAYER_TOKEN_EMBD) {
+                LLAMA_LOG_INFO("%s: routing Engram tensor %s (%zu MiB %s) to System RAM (%s)\n",
+                        __func__, tn.str().c_str(), ggml_nbytes(t_meta) / 1024 / 1024,
+                        ggml_type_name(t_meta->type), ggml_backend_buft_name(buft));
+            } else if (!engram_repeating_logged) {
+                engram_repeating_logged = true;
+                LLAMA_LOG_INFO("%s: routing repeating Engram tensors (e.g. %s, %zu MiB %s) to System RAM (%s)\n",
+                        __func__, tn.str().c_str(), ggml_nbytes(t_meta) / 1024 / 1024,
+                        ggml_type_name(t_meta->type), ggml_backend_buft_name(buft));
+            } else {
+                LLAMA_LOG_DEBUG("%s: routing Engram tensor %s (%zu MiB %s) to System RAM (%s)\n",
+                        __func__, tn.str().c_str(), ggml_nbytes(t_meta) / 1024 / 1024,
+                        ggml_type_name(t_meta->type), ggml_backend_buft_name(buft));
+            }
+        }
+
         if (!buft) {
             buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list);
             if (!buft) {
@@ -1448,7 +1503,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             buft = ggml_backend_dev_buffer_type(cpu_dev);
         }
 
-        if (buft != buft_list->front().second) {
+        if (!is_engram_routed && buft != buft_list->front().second) {
             if (n_tensors_moved == 0) {
                 first_tensor_moved_name = t_meta->name;
                 first_tensor_moved_type_name = ggml_type_name(t_meta->type);

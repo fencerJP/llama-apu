@@ -472,3 +472,7 @@ target_link_libraries(test-apu-convert PRIVATE llama)
 llama_build_and_test(test-apu-sarathi.cpp)
 target_include_directories(test-apu-sarathi PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(test-apu-sarathi PRIVATE llama)
+
+llama_build_and_test(test-engram-sysram.cpp)
+target_include_directories(test-engram-sysram PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test-engram-sysram PRIVATE llama)

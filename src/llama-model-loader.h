@@ -172,6 +172,7 @@ struct llama_model_loader {
     std::string first_tensor_moved_type_name;
     ggml_backend_buffer_type_t first_moved_from_buft = nullptr;
     ggml_backend_buffer_type_t first_moved_to_buft = nullptr;
+    bool engram_repeating_logged = false;
 
     llama_model_loader(
         struct gguf_context * metadata,
