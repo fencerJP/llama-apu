@@ -901,6 +901,86 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
 };
 
 template <int warp_size, int nwarps, int I, int J, int stride_tile, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle>
+struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oob_check, use_sparse, KV_indirection, use_swizzle, nv_bfloat162, half2> {
+    static __device__ __forceinline__ void load(
+            const nv_bfloat162 * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV,
+            const int k_VKQ_0, const int i_sup, const int32_t * const __restrict__ indices) {
+        constexpr int cpy_nb = 16;
+        constexpr int cpy_ne = cpy_nb / 4;
+
+        static_assert(!use_sparse || KV_indirection, "use_sparse requires KV_indirection");
+        static_assert(J % 8 == 0, "bad J");
+        static_assert((J/2) % cpy_ne == 0, "bad J");
+        GGML_UNUSED(indices);
+
+        const int chunks_per_row = D2 / cpy_ne;
+
+        auto load_step = [&] __device__ (const int n) {
+            const int stride_k = warp_size >> n;
+            if (stride_k == 0) {
+                return;
+            }
+
+            const int k0_start = stride_k == warp_size ? 0 : chunks_per_row - chunks_per_row % (2*stride_k);
+            const int k0_stop  =                             chunks_per_row - chunks_per_row % (1*stride_k);
+            const int stride_i = warp_size / stride_k;
+
+            if (k0_start == k0_stop) {
+                return;
+            }
+
+#pragma unroll
+            for (int i0 = 0; i0 < I; i0 += nwarps*stride_i) {
+                const int i = i0 + threadIdx.y*stride_i + (stride_k == warp_size ? 0 : threadIdx.x / stride_k);
+
+                if (i0 + nwarps*stride_i > I && i >= I) {
+                    break;
+                }
+
+                const __align__(16) nv_bfloat162 zero[cpy_ne] = {};
+#pragma unroll
+                for (int k0 = k0_start; k0 < k0_stop; k0 += stride_k) {
+                    const int k = k0 + (stride_k == warp_size ? threadIdx.x : threadIdx.x % stride_k);
+
+                    const nv_bfloat162 * src;
+                    if constexpr (use_sparse) {
+                        const int32_t index = i < i_sup ? indices[k_VKQ_0 + i] : -1;
+                        src = index >= 0 ? KV + int64_t(index)*stride_KV + k*cpy_ne : zero;
+                    } else if (!oob_check || i < i_sup) {
+                        if constexpr (KV_indirection) {
+                            const int64_t i_KV = indices ? max(indices[k_VKQ_0 + i], 0) : k_VKQ_0 + i;
+                            src = KV + i_KV*stride_KV + k*cpy_ne;
+                        } else {
+                            src = KV + int64_t(k_VKQ_0 + i)*stride_KV + k*cpy_ne;
+                        }
+                    } else {
+                        src = zero;
+                    }
+
+                    half2 * dst;
+                    if constexpr (use_swizzle) {
+                        dst = ggml_cuda_mma::swizzle<stride_tile>(tile_KV, i*stride_tile + k*cpy_ne, i);
+                    } else {
+                        dst = tile_KV + i*stride_tile + k*cpy_ne;
+                    }
+
+                    __align__(16) nv_bfloat162 tmp_bf2[cpy_ne];
+                    ggml_cuda_memcpy_1<cpy_nb>(tmp_bf2, src);
+
+                    __align__(16) half2 tmp_h2[cpy_ne];
+#pragma unroll
+                    for (int l = 0; l < cpy_ne; ++l) {
+                        tmp_h2[l] = __float22half2_rn(ggml_cuda_cast<float2>(tmp_bf2[l]));
+                    }
+                    ggml_cuda_memcpy_1<cpy_nb>(dst, tmp_h2);
+                }
+            }
+        };
+        ggml_cuda_unroll<7>{}(load_step);
+    }
+};
+
+template <int warp_size, int nwarps, int I, int J, int stride_tile, bool oob_check, bool use_sparse, bool KV_indirection, bool use_swizzle>
 struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oob_check, use_sparse, KV_indirection, use_swizzle, nv_bfloat162, nv_bfloat162> {
     static __device__ __forceinline__ void load(
             const nv_bfloat162 * const __restrict__ KV, nv_bfloat162 * const __restrict__ tile_KV, const int D2, const int stride_KV,
