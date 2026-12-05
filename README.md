@@ -68,6 +68,10 @@ flowchart TD
 
 ## 🚀 Key Features
 
+### Automatic System RAM Engram Placement (`Unreleased`)
+- **Zero-VRAM Engram Offload:** Automatically places Engram tensors (`per_layer_token_embd` and `blk.*.engram_*`) into host System RAM (`CPU` / `CPU_Mapped`, excluding `ROCm_Host`) instead of GPU VRAM, while honoring explicit `-ot` (`tensor_buft_overrides`) overrides.
+- **Accurate VRAM Estimation:** Excludes System RAM Engram bytes (`engram_bytes`) from VRAM capacity estimates in `common/optimize.{h,cpp}`.
+
 ### 1. RDNA 3.5 Kernel Boosts, Native BF16 KV & Ternary GPU Offload (`v0.13.0`)
 - **MMB BF16-WMMA Prefill GEMM & HIP `MMQ` Tuning:** Accelerates quantized prompt ingestion on `gfx1150` by **+89% to +152%** on 8B–27B Q6_K dense models (`Dolphin3-8B` `pp4096`: `153.09 → 385.41 t/s`) and **+20% to +124%** on 35B MoE (`RavenX-35B` `q8_0` KV `pp2048`: `225.85 → 505.45 t/s`), alongside `ggml_cuda_grid_stall_pad`, HIP `mul24`/`v_perm_b32`, and sorted-key `topk-moe`.
 - **Chunked Gated Delta Net (GDN) Prefill:** Adds `gfx11` BF16 WMMA chunked GDN prefill (+19%–20% long-prompt prefill on `NeoHorse-1-4B` `pp2048`/`pp4096`) with `GGML_CUDA_GDN_CHUNKED` / `GGML_CUDA_GDN_CHUNKED_BF16` controls.

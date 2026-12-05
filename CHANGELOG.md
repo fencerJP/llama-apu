@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Automatic System RAM Engram Placement**:
+  - Updated `src/llama-model-loader.cpp` (`is_engram_tensor`, `buft_for_tensor`) and `src/llama-model-loader.h` so Engram tensors (`per_layer_token_embd` and `blk.*.engram_*`) automatically land in host System RAM (`CPU` / `CPU_Mapped`, excluding `ROCm_Host` pinned buffers) instead of GPU VRAM while continuing to honor explicit `-ot` (`tensor_buft_overrides`) overrides.
+  - Added `engram_bytes` tracking and `is_engram_tensor_name` filtering in `common/optimize.h` and `common/optimize.cpp` so System RAM Engram weights are excluded from VRAM capacity estimates (`non_expert_bytes` and `resident_bytes`).
+  - Added `tests/test-engram-sysram.cpp` (`test-engram-sysram`) to verify System RAM placement across `LLAMA_LOAD_MODE_AUTO` and `LLAMA_LOAD_MODE_NONE` as well as explicit `-ot` overrides.
+
+### Changed
+- **Upstream `ggml-org/llama.cpp` Sync (`e4b620af1` / `b12531` -> `a105b1924` / `b13004`)**:
+  - Synced applicable upstream changes including `ggml 1.2.0`, `llama.cpp 1.1.1`, `qwen4`, `qwen4exp`, `hy-v4-flash`, CUDA operator fusion refactor (`ggml/src/ggml-cuda/fusion.cu`), Flash-Attention updates (`fattn-tile.cuh`, `fattn-common.cuh`), and SvelteKit 3 split-build asset support (`scripts/ui-assets.cmake`) while preserving `llama-apu` RDNA 3.5 boosts (`mmb`, `mmf32`, `tq`, `ROCmFPX`, `GGML_CUDA_GDN_CHUNKED`), `COMMON_DECISION_TYPE_GLIDE_ENCODER`, `/v1/systemone`, and APU/NPU scheduler features.
+
+---
+
 ## [0.13.0] - 2026-11-28
 
 **RDNA 3.5 (`gfx1150`) Kernel Boosts, Native BF16 KV Cache, Ternary (`TQ1_0`/`TQ2_0`) GPU Offload & ROCm 10.2 Support.**
