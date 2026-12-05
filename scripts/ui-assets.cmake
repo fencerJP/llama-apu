@@ -94,9 +94,11 @@ function(ui_validate_assets files in_dir)
             set(found_build_json TRUE)
         elseif(base STREQUAL "version.json")
             set(found_version_json TRUE)
-        elseif(base MATCHES "^bundle.*\\.js$")
+        # the app's entry: bundle[hash].js/.css from a single-bundle build, or
+        # entry/start[hash].js and the CSS in _app/immutable/assets from a SvelteKit 3 split build
+        elseif(base MATCHES "^bundle.*\\.js$" OR f MATCHES "(^|/)_app/immutable/entry/start\\.[^/]*\\.js$")
             set(found_bundle_js TRUE)
-        elseif(base MATCHES "^bundle.*\\.css$")
+        elseif(base MATCHES "^bundle.*\\.css$" OR f MATCHES "(^|/)_app/immutable/assets/[^/]*\\.css$")
             set(found_bundle_css TRUE)
         endif()
     endforeach()
