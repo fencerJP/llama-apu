@@ -741,6 +741,11 @@ export class ModelStatusManager {
 			this.loadProgress.delete(model);
 		}
 
+		// an instance killed while it downloads its files never sends the download result
+		if (status === ServerModelStatus.UNLOADED) {
+			this.downloadProgress.delete(model);
+		}
+
 		if (status === ServerModelStatus.LOADED) {
 			void this.host.props.updateModelModalities(model);
 		}
