@@ -433,6 +433,11 @@ bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor 
         // replay: with the stores the kernel runs all the tokens of the ubatch
         return cache.in_dst[0] != nullptr;
     }
+    const char * env_chunked = getenv("GGML_CUDA_GDN_CHUNKED");
+    if ((env_chunked == nullptr || strcmp(env_chunked, "0") != 0) &&
+            dst->src[0]->ne[2] > 16 && (dst->src[0]->ne[3] == 1 || ggml_get_op_params_i32(dst, 0) == 1)) {
+        return false;
+    }
     ggml_cuda_gdn_mma_args args = ggml_cuda_gdn_mma_args_from_tensor(dst);
     args.state_out = cache.data;
     return !ggml_cuda_gdn_mma_supported(device, args);
@@ -509,7 +514,7 @@ static void ggml_cuda_op_gated_delta_net_impl(
     const bool keep_rs = K > 1;
     const ggml_tensor * src_pend  = dst->src[6];
 
-    if (!src_pend && !kda && n_tokens > 1 &&
+    if (!pro && !src_pend && !kda && n_tokens > 1 &&
         (S_v == 16 || S_v == 32 || S_v == 64 || S_v == 128)) {
         const char * env = getenv("GGML_CUDA_GDN_CHUNKED");
         if (env == nullptr || strcmp(env, "0") != 0) {

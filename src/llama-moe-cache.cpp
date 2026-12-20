@@ -1069,8 +1069,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
 
     // Keep the gate and up matmuls adjacent for fusion. The in-graph fill already visits both weight views.
     if (layer.gate_exps && layer.up_exps) {
-        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.gate_exps, il));
-        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.up_exps,   il));
+        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.gate_exps));
+        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.up_exps));
     }
 
     // the misses computed from the host experts, read after the lookup has picked them
