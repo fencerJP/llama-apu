@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Upstream `ggml-org/llama.cpp` Sync (`a105b1924` / `b13004` -> `3e09b6332` / `b13537`, ignoring unsupported hardware)**:
+  - Cherry-picked **156** clean commits from `upstream/master` (skipping **272** unsupported hardware/CI/docs/UI-only commits across Vulkan, OpenCL, SYCL, Metal, Hexagon, WebGPU, CANN, MUSA, zDNN, ZenDNN, OpenVINO, ET, HRX, RPC, ARM/RISC-V/PPC/s390x/LoongArch/WASM/AMX; recording **105** conflicting commits for selective follow-up).
+  - Bumps `ggml` to `1.3.0` and `llama.cpp` to `1.2.0-dev`.
+  - Integrates `HIP` / `CUDA` improvements (`warp_prefix_inclusive_sum` DPP path, RDNA3 `mmf` cutoff 8->14, GDN conv-state and prologue fusion `#33868`/`#34076`, sparse FA q8_0 decode, `argmax`/`cross_entropy` non-contiguous support, `rms_norm_mul_rope` reuse guard, `fusion` overlap checks), `ggml-cpu` quantized/asymmetric KV tiled FA, `ggml-alloc` zero-size free-list fix, `qwen35`/`qwen35moe` early crop, `qwen4exp` fixes, `vocab` & `server` fixes.
+  - Preserved `llama-apu` RDNA 3.5 boosts (`mmb`, `mmf32`, `tq`, `ROCmFPX`, `GGML_CUDA_GDN_CHUNKED`), System RAM Engram placement, and APU/NPU scheduler features.
+  - Added compatibility fixes: `ggml_cuda_prefetch_l2` (`common.cuh`), guarded `GGML_CUDA_GDN_CHUNKED` against fused GDN prologue (`gated_delta_net.cu`), `ssm_householder_count` (`llama-hparams.h`), 1-arg `get_experts` call (`llama-moe-cache.cpp`), and removed dangling `LLM_ARCH_NEMOCHONK` switch cases (`llama-arch.cpp`, `llama-context.cpp`).
+
 ### Added
 - **Automatic System RAM Engram Placement**:
   - Updated `src/llama-model-loader.cpp` (`is_engram_tensor`, `buft_for_tensor`) and `src/llama-model-loader.h` so Engram tensors (`per_layer_token_embd` and `blk.*.engram_*`) automatically land in host System RAM (`CPU` / `CPU_Mapped`, excluding `ROCm_Host` pinned buffers) instead of GPU VRAM while continuing to honor explicit `-ot` (`tensor_buft_overrides`) overrides.

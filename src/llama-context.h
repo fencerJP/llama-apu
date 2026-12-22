@@ -306,11 +306,10 @@ private:
         bool   parallel   = false;
         bool   op_offload = false;
 
-        // a scheduler can serve any graph of up to max_nodes nodes
+        // a scheduler grows to fit larger graphs, max_nodes only sizes a new one
         bool can_reuse(const sched_params & other) const {
             return parallel   == other.parallel
-                && op_offload == other.op_offload
-                && max_nodes  <= other.max_nodes;
+                && op_offload == other.op_offload;
         }
     };
 
@@ -325,7 +324,8 @@ private:
 
     // disable auto fused ops (Flash Attention, Gated Delta Net) whose op lands on a device
     // that differs from the layer it belongs to (usually due to missing backend support)
-    void resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs);
+    // returns true if auto flash attention was resolved to disabled
+    bool resolve_fused_ops(const llama_memory_context_i * mctx, uint32_t n_seqs);
 
     // TODO: read/write lora adapters and cvec
     size_t state_write_data(llama_io_write_i & io);
@@ -348,6 +348,7 @@ private:
     llama_cross cross; // TODO: tmp for handling cross-attention - need something better probably
 
     llama_memory_ptr memory;
+    llama_memory_params params_mem = {}; // kept to recreate the memory if auto flash attention resolves to disabled
     llama_moe_cache_ptr moe_cache;
 
     // decode output (2-dimensional array: [n_outputs][n_vocab])
@@ -480,7 +481,7 @@ private:
     ggml_backend_event_ptr ev_layer_inp_read;
     bool ev_layer_inp_read_recorded = false;
 
-    // device buffer with the h_nextn rows, F32 [n_embd_out, n_batch + n_seq_max]:
+    // device buffer with the h_nextn rows, F32 [n_embd_nextn, n_batch + n_seq_max]:
     // row r < n_batch is the token at batch index r of the last decode, row n_batch + s is set by the host for seq s
     // ordered with the reader context like the layer input buffer
     ggml_context_ptr        ctx_h_nextn_dev;

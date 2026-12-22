@@ -727,6 +727,24 @@ struct llama_moe_cache::impl {
                 }
             }
         }
+
+        // the misses are uploaded from the host experts, pin them if they are mmap'd
+        if (!no_alloc) {
+            std::map<ggml_backend_reg_t, std::vector<const ggml_tensor *>> reg_experts;
+            for (const group & g : groups) {
+                if (g.n_slots == 0) {
+                    continue;
+                }
+                ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(devices[g.id].backend));
+                auto & experts = reg_experts[reg];
+                for (int32_t il : g.layers) {
+                    experts.insert(experts.end(), layers[il].experts.begin(), layers[il].experts.end());
+                }
+            }
+            for (const auto & [reg, experts] : reg_experts) {
+                model.pin_mapped_weights(reg, experts);
+            }
+        }
     }
 
     // the device that caches layer il
@@ -1048,6 +1066,12 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
 
     // add the lookup now: the transform of a Hadamard-folded expert reads host weights and would start its split first
     ggml_build_forward_expand(g.gf, slots);
+
+    // Keep the gate and up matmuls adjacent for fusion. The in-graph fill already visits both weight views.
+    if (layer.gate_exps && layer.up_exps) {
+        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.gate_exps));
+        ggml_build_forward_order(g.gf, pimpl->get_experts(layer.up_exps));
+    }
 
     // the misses computed from the host experts, read after the lookup has picked them
     ggml_tensor * cpu_ids = nullptr;

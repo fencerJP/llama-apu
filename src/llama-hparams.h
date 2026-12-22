@@ -214,6 +214,7 @@ struct llama_hparams {
     uint32_t ssm_d_state = 0;
     uint32_t ssm_dt_rank = 0;
     uint32_t ssm_n_group = 0;
+    uint32_t ssm_householder_count = 0;
     float    ssm_norm_eps = 0.0f; // 0 = use f_norm_rms_eps
 
     // for MiniMax-Text-01 linear attention
@@ -300,6 +301,10 @@ struct llama_hparams {
 
     // output embedding dimension (0 = use n_embd)
     uint32_t n_embd_out_impl = 0;
+
+    // width of the hidden state read by the NextN/MTP head (0 = use n_embd_out())
+    // e.g. hyper-connection models pass all hc residual streams
+    uint32_t n_embd_nextn_impl = 0;
 
     // output vocabulary size (0 = use the tokenizer vocabulary size)
     uint32_t n_vocab_out_impl = 0;
@@ -520,6 +525,9 @@ struct llama_hparams {
 
     // dimension of output embeddings
     uint32_t n_embd_out() const;
+
+    // dimension of the hidden state read by the NextN/MTP head
+    uint32_t n_embd_nextn() const;
 
     // dimension of key/value embeddings for each head (per layer)
     uint32_t n_embd_head_k(uint32_t il = 0) const;

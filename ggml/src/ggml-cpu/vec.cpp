@@ -422,6 +422,46 @@ void ggml_vec_dot_f16_f32(int n, float * GGML_RESTRICT s, size_t bs, const ggml_
     r = _mm_add_ps(r, _mm_movehl_ps(r, r));
     r = _mm_add_ss(r, _mm_movehdup_ps(r));
     sumf = _mm_cvtss_f32(r);
+#elif defined(__riscv_v) && (defined(__riscv_zvfh) || defined(__riscv_zvfhmin))
+    const size_t vlmax = __riscv_vsetvlmax_e32m4();
+    vfloat32m4_t vsum = __riscv_vfmv_v_f_f32m4(0.0f, vlmax);
+    for (size_t vl; i < n; i += (int) vl) {
+        vl = __riscv_vsetvl_e16m2(n - i);
+        const vfloat16m2_t vx16 = __riscv_vle16_v_f16m2((const _Float16 *) (x + i), vl);
+        const vfloat32m4_t vx32 = __riscv_vfwcvt_f_f_v_f32m4(vx16, vl);
+        const vfloat32m4_t vy32 = __riscv_vle32_v_f32m4(y + i, vl);
+        vsum = __riscv_vfmacc_vv_f32m4_tu(vsum, vx32, vy32, vl);
+    }
+    const size_t vl_red = __riscv_vsetvl_e32m4(n > 0 ? n : 1);
+    const vfloat32m1_t vzero = __riscv_vfmv_v_f_f32m1(0.0f, 1);
+    sumf = __riscv_vfmv_f_s_f32m1_f32(__riscv_vfredusum_vs_f32m4_f32m1(vsum, vzero, vl_red));
+#elif defined(__POWER9_VECTOR__)
+    // POWER9 has xvcvhpsp, so F16 -> F32 widening can be done in-register (no temp buffer, no per-chunk call)
+    vector float acc0 = vec_splats(0.0f);
+    vector float acc1 = vec_splats(0.0f);
+    vector float acc2 = vec_splats(0.0f);
+    vector float acc3 = vec_splats(0.0f);
+    for (; i + 32 <= n; i += 32) {
+        const vector unsigned short x0 = vec_xl(0, (const unsigned short *)(x + i +  0));
+        const vector unsigned short x1 = vec_xl(0, (const unsigned short *)(x + i +  8));
+        const vector unsigned short x2 = vec_xl(0, (const unsigned short *)(x + i + 16));
+        const vector unsigned short x3 = vec_xl(0, (const unsigned short *)(x + i + 24));
+
+        acc0 = vec_madd(vec_extract_fp32_from_shorth(x0), vec_xl(0, y + i +  0), acc0);
+        acc1 = vec_madd(vec_extract_fp32_from_shortl(x0), vec_xl(0, y + i +  4), acc1);
+        acc2 = vec_madd(vec_extract_fp32_from_shorth(x1), vec_xl(0, y + i +  8), acc2);
+        acc3 = vec_madd(vec_extract_fp32_from_shortl(x1), vec_xl(0, y + i + 12), acc3);
+        acc0 = vec_madd(vec_extract_fp32_from_shorth(x2), vec_xl(0, y + i + 16), acc0);
+        acc1 = vec_madd(vec_extract_fp32_from_shortl(x2), vec_xl(0, y + i + 20), acc1);
+        acc2 = vec_madd(vec_extract_fp32_from_shorth(x3), vec_xl(0, y + i + 24), acc2);
+        acc3 = vec_madd(vec_extract_fp32_from_shortl(x3), vec_xl(0, y + i + 28), acc3);
+    }
+    for (; i + 8 <= n; i += 8) {
+        const vector unsigned short x0 = vec_xl(0, (const unsigned short *)(x + i));
+        acc0 = vec_madd(vec_extract_fp32_from_shorth(x0), vec_xl(0, y + i),     acc0);
+        acc1 = vec_madd(vec_extract_fp32_from_shortl(x0), vec_xl(0, y + i + 4), acc1);
+    }
+    GGML_F32x4_REDUCE_4(sumf, acc0, acc1, acc2, acc3);
 #elif defined(GGML_SIMD)
     // convert chunks of x to F32 and reuse the F32 SIMD dot
     // TODO: convert F16 to F32 in-register and fuse the dot (needs a new SIMD macro); also avoid the per-chunk call overhead for tiny k
@@ -569,7 +609,7 @@ void ggml_vec_gelu_quick_f32(const int n, float * y, const float * x) {
     for (; i + 3 < n; i += 4) {
         vec_xst(ggml_v_gelu_quick(vec_xl(0, x + i)), 0, y + i);
     }
-#elif defined(__riscv_v_intrinsic)
+#elif defined(__riscv_v)
     for (int vl; i < n; i += vl) {
         vl = __riscv_vsetvl_e32m2(n - i);
         vfloat32m2_t vx = __riscv_vle32_v_f32m2(&x[i], vl);
@@ -610,7 +650,7 @@ void ggml_vec_geglu_quick_f32(const int n, float * y, const float * x, const flo
     for (; i + 3 < n; i += 4) {
         vec_xst(vec_mul(ggml_v_gelu_quick(vec_xl(0, x + i)), vec_xl(0, g + i)), 0, y + i);
     }
-#elif defined(__riscv_v_intrinsic)
+#elif defined(__riscv_v)
     for (int vl; i < n; i += vl) {
         vl = __riscv_vsetvl_e32m2(n - i);
         vfloat32m2_t vx = __riscv_vle32_v_f32m2(&x[i], vl);
