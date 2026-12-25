@@ -1,5 +1,69 @@
 #include "models.h"
 
+#include <unordered_map>
+
+// Per-graph cache: tensor lookups are O(1) after one pass, casts are reused.
+struct puli_cache {
+    std::unordered_map<std::string, ggml_tensor *> by_name;
+    std::unordered_map<ggml_tensor *, ggml_tensor *> f32;
+};
+
+static ggml_tensor * puli_aux(const puli_cache & cache, const std::string & name) {
+    auto it = cache.by_name.find(name);
+    return it == cache.by_name.end() ? nullptr : it->second;
+}
+
+static ggml_tensor * puli_to_f32(llm_graph_context & g, puli_cache & cache, ggml_tensor * t) {
+    if (t->type == GGML_TYPE_F32) {
+        return t;
+    }
+    auto it = cache.f32.find(t);
+    if (it != cache.f32.end()) {
+        return it->second;
+    }
+    ggml_tensor * r = ggml_cast(g.ctx0, t, GGML_TYPE_F32);
+    cache.f32.emplace(t, r);
+    return r;
+}
+
+// Apply H512 to every 512-element chunk of the last dim. Requires ne0 % 512 == 0.
+static ggml_tensor * puli_hadamard(llm_graph_context & g, puli_cache & cache, ggml_tensor * x) {
+    ggml_tensor * h = puli_aux(cache, "puli.hadamard");
+    GGML_ASSERT(h != nullptr);
+
+    const int64_t k = x->ne[0];
+    GGML_ASSERT(k % 512 == 0);
+    const int64_t n = ggml_nelements(x) / k;
+
+    if (!ggml_is_contiguous(x)) {
+        x = ggml_cont(g.ctx0, x);
+    }
+    x = ggml_reshape_2d(g.ctx0, x, 512, k / 512 * n);
+    x = ggml_mul_mat(g.ctx0, h, x);
+    ggml_mul_mat_set_hint(x, GGML_HINT_SRC0_IS_HADAMARD);
+    return ggml_reshape_2d(g.ctx0, x, k, n);
+}
+
+// z = H512 @ (d * x) for the input of a Puli matrix.
+static ggml_tensor * puli_act(llm_graph_context & g, puli_cache & cache, ggml_tensor * x, const char * wname) {
+    ggml_tensor * d = puli_aux(cache, std::string(wname) + ".d");
+    GGML_ASSERT(d != nullptr);
+
+    x = ggml_mul(g.ctx0, x, puli_to_f32(g, cache, d));
+    return puli_hadamard(g, cache, x);
+}
+
+// Puli matrix-vector: transform input, matmul, then per-row reference scale.
+static ggml_tensor * puli_mm(llm_graph_context & g, puli_cache & cache, ggml_tensor * w, ggml_tensor * x) {
+    x = puli_act(g, cache, x, w->name);
+    ggml_tensor * y = g.build_lora_mm(w, x);
+    ggml_tensor * ref = puli_aux(cache, std::string(w->name) + ".ref");
+    if (ref != nullptr) {
+        y = ggml_mul(g.ctx0, y, puli_to_f32(g, cache, ref));
+    }
+    return y;
+}
+
 void llama_model_muse_glimmer::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
     ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW,    hparams.n_swa);
@@ -25,6 +89,11 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
     tok_embd    = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,  "weight"), {n_embd, n_vocab}, 0);
     output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
     output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab}, 0);
+
+    // Puli: per-input-channel sign and the shared Hadamard matrix for the activation transform.
+    create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight.d"), {n_embd}, 0);
+    create_tensor(tn(LLM_TENSOR_OUTPUT,     "weight.d"), {n_embd}, 0);
+    create_tensor(tn(LLM_TENSOR_PULI_HADAMARD), {512, 512}, 0);
 
     for (int i = 0; i < n_layer; ++i) {
         auto & layer = layers[i];
@@ -52,6 +121,22 @@ void llama_model_muse_glimmer::load_arch_tensors(llama_model_loader &) {
         layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd, n_ff}, 0);
         layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {n_ff, n_embd}, 0);
         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, n_ff}, 0);
+
+        // Puli aux tensors: sign per input channel, reference per output row.
+        create_tensor(tn(LLM_TENSOR_ATTN_Q,    "weight.d",   i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_ATTN_Q,    "weight.ref", i), {n_embd_head_k * n_head},    0);
+        create_tensor(tn(LLM_TENSOR_ATTN_K,    "weight.d",   i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_ATTN_V,    "weight.d",   i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_ATTN_OUT,  "weight.d",   i), {n_embd_head_v * n_head},    0);
+        create_tensor(tn(LLM_TENSOR_ATTN_OUT,  "weight.ref", i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight.d",   i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight.ref", i), {n_embd_head_k * n_head},    0);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE,  "weight.d",   i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE,  "weight.ref", i), {n_ff},                     0);
+        create_tensor(tn(LLM_TENSOR_FFN_UP,    "weight.d",   i), {n_embd},                   0);
+        create_tensor(tn(LLM_TENSOR_FFN_UP,    "weight.ref", i), {n_ff},                     0);
+        create_tensor(tn(LLM_TENSOR_FFN_DOWN,  "weight.d",   i), {n_ff},                     0);
+        create_tensor(tn(LLM_TENSOR_FFN_DOWN,  "weight.ref", i), {n_embd},                   0);
     }
 }
 
@@ -66,7 +151,19 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
     ggml_tensor * cur;
     ggml_tensor * inpL;
 
+    puli_cache puli;
+    for (const auto & [puli_name, puli_tensor] : model.tensors_by_name) {
+        puli.by_name.emplace(puli_name, puli_tensor);
+    }
+
     inpL = build_inp_embd(model.tok_embd);
+    // Puli embedding rows are stored as (E H) * d: apply H first, then the sign.
+    inpL = puli_hadamard(*this, puli, inpL);
+    {
+        ggml_tensor * d = puli_aux(puli, std::string(model.tok_embd->name) + ".d");
+        GGML_ASSERT(d != nullptr);
+        inpL = ggml_mul(ctx0, inpL, puli_to_f32(*this, puli, d));
+    }
     inpL = build_norm(inpL, nullptr, nullptr, LLM_NORM_RMS, -1);
     cb(inpL, "embd_norm", -1);
 
@@ -90,11 +187,15 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
         {
             ggml_tensor * attn_inp = cur;  // save input for gate computation
 
-            auto [Qcur, Kcur, Vcur] = build_qkv(model.layers[il], cur,
-                    n_embd_head, n_head, n_head_kv, il);
+            ggml_tensor * Qcur = puli_mm(*this, puli, model.layers[il].wq, cur);
+            ggml_tensor * Kcur = puli_mm(*this, puli, model.layers[il].wk, cur);
+            ggml_tensor * Vcur = puli_mm(*this, puli, model.layers[il].wv, cur);
+            Qcur = ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head,    n_tokens);
+            Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
+            Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 
             // gate = wqkv_gate @ attn_inp (from pre-attn hidden state)
-            ggml_tensor * gate = build_lora_mm(model.layers[il].wqkv_gate, attn_inp);
+            ggml_tensor * gate = puli_mm(*this, puli, model.layers[il].wqkv_gate, attn_inp);
             cb(gate, "attn_gate_proj", il);
 
             // QK-norm. attn_q_norm weight was synthesized at conversion to broadcast
@@ -121,7 +222,7 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
             cur = ggml_mul(ctx0, cur, gate);
             cb(cur, "attn_gated", il);
 
-            cur = build_lora_mm(model.layers[il].wo, cur);
+            cur = puli_mm(*this, puli, model.layers[il].wo, cur);
             cb(cur, "attn_o_proj", il);
         }
 
@@ -142,12 +243,12 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
         cb(cur, "ffn_norm", il);
 
         // SwiGLU dense FFN
-        cur = build_ffn(cur,
-                model.layers[il].ffn_up,   NULL,
-                model.layers[il].ffn_gate, NULL,
-                model.layers[il].ffn_down, NULL,
-                NULL,
-                LLM_FFN_SILU, LLM_FFN_PAR, il);
+        {
+            ggml_tensor * gate = puli_mm(*this, puli, model.layers[il].ffn_gate, cur);
+            ggml_tensor * up   = puli_mm(*this, puli, model.layers[il].ffn_up,   cur);
+            cur = ggml_mul(ctx0, ggml_silu(ctx0, gate), up);
+            cur = puli_mm(*this, puli, model.layers[il].ffn_down, cur);
+        }
         cb(cur, "ffn_out", il);
 
         cur = ggml_rms_norm(ctx0, cur, post_norm_eps);
@@ -169,7 +270,7 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
     res->t_embd = cur;
 
     // lm_head, followed by output multiplier
-    cur = build_lora_mm(model.output, cur);
+    cur = puli_mm(*this, puli, model.output, cur);
     cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);
 
     // Final logit tanh softcap (from gemma3.cpp).

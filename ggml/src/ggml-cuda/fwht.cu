@@ -240,3 +240,80 @@ bool ggml_cuda_op_fwht(ggml_backend_cuda_context & ctx, const ggml_tensor * src,
             return false;
     }
 }
+
+template <int N>
+__launch_bounds__(4*ggml_cuda_get_physical_warp_size(), 1)
+__global__ void fwht_cuda_signed(const float * src, float * dst, const int64_t n_rows, const float scale,
+                                 const half * __restrict__ sign, const int64_t sign_chunks) {
+    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+    const int64_t r = (int64_t) blockIdx.x * blockDim.y + threadIdx.y;
+    if (r >= n_rows) {
+        return;
+    }
+    src += r * N;
+    dst += r * N;
+    if (sign) {
+        sign += (r % sign_chunks) * N;
+    }
+    static constexpr int el_w = N / warp_size;
+    float     reg[el_w];
+    const int lane = threadIdx.x;
+    ggml_cuda_pdl_sync();
+#pragma unroll
+    for (int i = 0; i < el_w; ++i) {
+        const int j = i * warp_size + lane;
+        reg[i] = (sign ? src[j] * __half2float(sign[j]) : src[j]) * scale;
+    }
+#pragma unroll
+    for (int h = 1; h < warp_size; h *= 2) {
+#pragma unroll
+        for (int j = 0; j < el_w; j++) {
+            const float val  = reg[j];
+            const float val2 = ggml_cuda_shfl_xor(val, h, warp_size);
+            reg[j] = (lane & h) == 0 ? val + val2 : val2 - val;
+        }
+    }
+#pragma unroll
+    for (int h = warp_size; h < N; h *= 2) {
+        const int step = h / warp_size;
+#pragma unroll
+        for (int j = 0; j < el_w; j += 2 * step) {
+#pragma unroll
+            for (int k = 0; k < step; k++) {
+                const float x = reg[j + k];
+                const float y = reg[j + k + step];
+                reg[j + k]        = x + y;
+                reg[j + k + step] = x - y;
+            }
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < el_w; ++i) {
+        dst[i * warp_size + lane] = reg[i];
+    }
+}
+
+bool ggml_cuda_op_fwht_signed(ggml_backend_cuda_context & ctx, const ggml_tensor * src,
+                             const ggml_tensor * sign, int64_t sign_chunks, ggml_tensor * dst) {
+    GGML_ASSERT(sign->type == GGML_TYPE_F16);
+    GGML_ASSERT(sign->ne[0] == sign_chunks * 512);
+    GGML_ASSERT(src->ne[0] == sign->ne[0]);
+    GGML_ASSERT(ggml_nelements(src) == ggml_nelements(dst));
+    GGML_ASSERT(ggml_nelements(src) % 512 == 0);
+    if (!ggml_is_contiguous(src) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+    const int64_t rows = ggml_nelements(src) / 512;
+    if (rows <= 0) {
+        return true;
+    }
+    const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
+    const dim3 block_dims(warp_size, 4, 1);
+    const dim3 grid_dims((rows + 3) / 4, 1, 1);
+    const ggml_cuda_kernel_launch_params launch_params(grid_dims, block_dims, 0, ctx.stream());
+    const float scale = 1.0f / sqrtf(512.0f);
+    ggml_cuda_kernel_launch(fwht_cuda_signed<512>, launch_params,
+                            (const float *) src->data, (float *) dst->data, rows, scale,
+                            (const half *) sign->data, sign_chunks);
+    return true;
+}

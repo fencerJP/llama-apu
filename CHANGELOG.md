@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Loyal Puli T1 Ternary Format (`GGML_TYPE_PULI_T1`)**:
+  - Integrated Puli T1 support from `aliuider/llama.cpp` (`puli-ternary` branch: commits `80478e0`, `880187d`, `1737ee5`; skipped `acc8bc0` because `common/jinja/value.cpp` already implements `sameas` and `unique`).
+  - Added `GGML_TYPE_PULI_T1 = 109` and bumped `GGML_TYPE_COUNT = 110` in `ggml/include/ggml.h` and `gguf-py/gguf/constants.py` (avoiding collision with `GGML_TYPE_F8_E4M3 = 43` and `ROCmFPX = 100..108`).
+  - Added 29-byte/128-weight `block_puli_t1` layout, CPU reference dequantization (`dequantize_row_puli_t1`) and `vec_dot` (`ggml_vec_dot_puli_t1_q8_0`).
+  - Added HIP/CUDA backend support (`ggml/src/ggml-cuda/puli_t1.cuh`, `dequantize.cuh`, `convert.cu`, `vecdotq.cuh`, `fwht.{cu,cuh}`, `mmq.{cu,cuh}`, `mmvq.cu`, `fusion.cu`, `ggml-cuda.cu`) adapted with `ggml_cuda_dp4a`, 12-arg `quantize_row_q8_1_cuda`, and `ggml_cuda_mmq_get_J_best` / `GGML_PREC_Q8`.
+  - Added `LLM_TENSOR_PULI_HADAMARD` (`"puli.hadamard"`) and Muse Glimmer Puli graph/aux tensor integration (`src/models/muse-glimmer.cpp`), `conversion/puli-to-gguf.py`, `docs/puli.md`, and 27 odd-shape `MUL_MAT_PULI_T1` tests in `tests/test-backend-ops.cpp`.
+
 ### Changed
 - **Upstream `ggml-org/llama.cpp` Sync (`a105b1924` / `b13004` -> `3e09b6332` / `b13537`, ignoring unsupported hardware)**:
   - Cherry-picked **156** clean commits from `upstream/master` (skipping **272** unsupported hardware/CI/docs/UI-only commits across Vulkan, OpenCL, SYCL, Metal, Hexagon, WebGPU, CANN, MUSA, zDNN, ZenDNN, OpenVINO, ET, HRX, RPC, ARM/RISC-V/PPC/s390x/LoongArch/WASM/AMX; recording **105** conflicting commits for selective follow-up).

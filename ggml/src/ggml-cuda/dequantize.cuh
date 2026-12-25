@@ -45,6 +45,27 @@ static __device__ __forceinline__ void dequantize_q1_0(const void * vx, const in
     v.y = (2*bit_1 - 1) * d;
 }
 
+// PULI_T1: 5 base-3 trits per byte, 2-bit gain per 16 weights, uint8 log scale per 128.
+static __device__ __forceinline__ void dequantize_puli_t1(const void * vx, const int64_t ib, const int iqs, float2 & v) {
+    static constexpr uint8_t pow3[5] = {1, 3, 9, 27, 81};
+    const block_puli_t1 * x = (const block_puli_t1 *) vx + ib;
+    const float d = exp2f((float) (x->s - 128) / 24.0f);
+
+    const int i0 = iqs;
+    const int i1 = iqs + 1;
+
+    const int t0 = (x->qs[i0 / 5] / pow3[i0 % 5]) % 3 - 1;
+    const int t1 = (x->qs[i1 / 5] / pow3[i1 % 5]) % 3 - 1;
+    const int g0 = (x->g[i0 / 64] >> (2 * ((i0 / 16) % 4))) & 3;
+    const int g1 = (x->g[i1 / 64] >> (2 * ((i1 / 16) % 4))) & 3;
+
+    const float s0 = (g0 == 0 ? 0.62f : g0 == 1 ? 0.86f : g0 == 2 ? 1.12f : 1.48f) * d;
+    const float s1 = (g1 == 0 ? 0.62f : g1 == 1 ? 0.86f : g1 == 2 ? 1.12f : 1.48f) * d;
+
+    v.x = (float) t0 * s0;
+    v.y = (float) t1 * s1;
+}
+
 static __device__ __forceinline__ void dequantize_q2_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q2_0 * x = (const block_q2_0 *) vx;
 

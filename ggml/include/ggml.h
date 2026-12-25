@@ -269,7 +269,8 @@ extern "C" {
         GGML_TYPE_TURBO4_0          = 106, // TurboQuant 4-bit KV-cache (4.5 bpw)
         GGML_TYPE_Q2_0_ROCMFPX      = 107, // ROCmFPx experimental 2-bit S40 codebook + dual UE4M3 scales
         GGML_TYPE_Q4_0_ROCMI4       = 108, // native signed-nibble 4-bit + UE4M3 scale (no codebook)
-        GGML_TYPE_COUNT   = 109,
+        GGML_TYPE_PULI_T1           = 109, // Loyal Puli 1.8125 bpw ternary (128 weights, 29 B/block)
+        GGML_TYPE_COUNT   = 110,
     };
 
     // [TAG_GGML_PREC]

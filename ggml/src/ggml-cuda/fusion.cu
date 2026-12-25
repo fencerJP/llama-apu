@@ -3,12 +3,14 @@
 #include "binbcast.cuh"
 #include "dsv4-hc.cuh"
 #include "fp8.cuh"
+#include "fwht.cuh"
 #include "gated_delta_net.cuh"
 #include "inkling2.cuh"
 #include "mmq.cuh"
 #include "mmb.cuh"
 #include "mmvf.cuh"
 #include "mmvq.cuh"
+#include "puli_t1.cuh"
 #include "tq.cuh"
 #include "moe-weighted-reduction.cuh"
 #include "norm.cuh"
@@ -157,6 +159,10 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
     const bool bad_padding_clear = ggml_backend_buffer_get_usage(src0->buffer) == GGML_BACKEND_BUFFER_USAGE_COMPUTE &&
                                    ggml_nbytes(src0) != ggml_backend_buffer_get_alloc_size(src0->buffer, src0) &&
                                    src0->view_src;
+
+    if (src0->type == GGML_TYPE_PULI_T1) {
+        return false;
+    }
 
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
     bool use_mul_mat_vec_q = ggml_cuda_should_use_mmvq(src0->type, cc, src1->ne[1]) && !bad_padding_clear &&
@@ -853,6 +859,7 @@ static bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
                 const ggml_tensor * src = cgraph->nodes[j]->src[src_idx];
 
                 if (!src || src->op == GGML_OP_NONE || src == may_alias ||
+                    src == cgraph->nodes[j] ||
                     (may_alias && src->data == may_alias->data && src->type == may_alias->type &&
                      ggml_nbytes(src) == ggml_nbytes(may_alias) && ggml_is_contiguous(src) && ggml_is_contiguous(may_alias))) {
                     continue;
@@ -2715,8 +2722,177 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
     return idxs[3] - i;
 }
 
+// Debug switch for the PULI_T1 fusions: GGML_CUDA_PULI_FUSE=ref|sign|none.
+static int ggml_cuda_puli_fuse_mask() {
+    static const int mask = []() {
+        const char * env = getenv("GGML_CUDA_PULI_FUSE");
+        if (env == nullptr) {
+            return 3;
+        }
+        return (strstr(env, "ref")  ? 1 : 0) | (strstr(env, "sign") ? 2 : 0);
+    }();
+    return mask;
+}
+
+// Constant weight tensor, same rule as ggml_is_constant() in ggml.c.
+static bool ggml_cuda_puli_is_weight(const ggml_tensor * t) {
+    return t->buffer != nullptr &&
+           ggml_backend_buffer_get_usage(t->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
+           (t->flags & GGML_TENSOR_FLAG_PARAM) == 0;
+}
+
+// Same as ggml_can_fuse_subgraph, but ignores the self-reference that ggml_cast
+// leaves in src[1] (it makes the cast use count one higher than its real uses).
+static bool ggml_cuda_puli_can_fuse(const ggml_cgraph * cgraph, const int i, const int count, const int out_idx) {
+    for (int k = 0; k < count; ++k) {
+        const ggml_tensor * t = cgraph->nodes[i + k];
+        if ((t->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+            return false;
+        }
+        if (i + k == out_idx) {
+            continue;
+        }
+        if (t->flags & GGML_TENSOR_FLAG_OUTPUT) {
+            return false;
+        }
+        for (int j = 0; j < cgraph->n_leafs; ++j) {
+            if (cgraph->leafs[j] == t) {
+                return false;
+            }
+        }
+        for (const ggml_tensor * v = t->view_src; v != nullptr; v = v->view_src) {
+            bool in_pattern = false;
+            for (int j = 0; j < count; ++j) {
+                if (cgraph->nodes[i + j] == v) {
+                    in_pattern = true;
+                    break;
+                }
+            }
+            if (!in_pattern && !ggml_cuda_puli_is_weight(v)) {
+                return false;
+            }
+        }
+        int uses_total = 0;
+        int uses_in    = 0;
+        for (int j = 0; j < cgraph->n_nodes; ++j) {
+            const ggml_tensor * u = cgraph->nodes[j];
+            for (int s = 0; s < GGML_MAX_SRC; ++s) {
+                if (u->src[s] != t || u == t) {
+                    continue;
+                }
+                uses_total++;
+                if (j > i + k && j < i + count) {
+                    uses_in++;
+                }
+            }
+        }
+        if (uses_total != uses_in) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// PULI_T1 fusions:
+//  - per-row reference scale into the GEMV epilogue: {MUL_MAT, CPY, MUL}
+//  - per-channel sign into the Hadamard transform:   {CPY, MUL, RESHAPE, MUL_MAT}
+static int ggml_cuda_try_fuse_puli(ggml_backend_cuda_context * cuda_ctx, const ggml_cgraph * cgraph, const int i) {
+    const ggml_tensor * node = cgraph->nodes[i];
+    if (ggml_is_empty(node)) {
+        return 0;
+    }
+
+    // per-row reference: y = W z, scale = cast(ref), out = y * scale
+    if ((ggml_cuda_puli_fuse_mask() & 1) && node->op == GGML_OP_MUL_MAT && node->src[0]->type == GGML_TYPE_PULI_T1) {
+        if (node->src[1]->type != GGML_TYPE_F32 || node->type != GGML_TYPE_F32 || node->src[2] != nullptr) {
+            return 0;
+        }
+        if (node->ne[1] != 1 || node->ne[2] != 1 || node->ne[3] != 1 ||
+                node->src[1]->ne[2] != 1 || node->src[1]->ne[3] != 1) {
+            return 0;
+        }
+        if ((node->src[0]->ne[0] % MATRIX_ROW_PADDING) != 0 || node->nb[0] != sizeof(float) ||
+                !ggml_cuda_puli_t1_can_repack(node->src[0])) {
+            return 0;
+        }
+        if (i + 2 >= cgraph->n_nodes) {
+            return 0;
+        }
+
+        ggml_tensor * cast = cgraph->nodes[i + 1];
+        ggml_tensor * mul  = cgraph->nodes[i + 2];
+
+        if (cast->op != GGML_OP_CPY || cast->type != GGML_TYPE_F32 || !cast->src[0] ||
+                cast->src[0]->type != GGML_TYPE_F16 || !ggml_is_contiguous(cast) ||
+                ggml_nelements(cast) != node->ne[0]) {
+            return 0;
+        }
+        if (mul->op != GGML_OP_MUL || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
+                !ggml_are_same_shape(mul, node) ||
+                !((mul->src[0] == node && mul->src[1] == cast) ||
+                  (mul->src[1] == node && mul->src[0] == cast))) {
+            return 0;
+        }
+        if (ggml_is_empty(mul) || !ggml_cuda_puli_can_fuse(cgraph, i, 3, i + 2)) {
+            return 0;
+        }
+        const int out_nodes[] = { i + 2 };
+        GGML_ASSERT(node->src[1] != node->src[0] && node->src[1] != cast->src[0]);
+        if (!ggml_cuda_check_fusion_memory_ranges(cgraph, i, 3, out_nodes, 1, node->src[1])) {
+            return 0;
+        }
+        ggml_cuda_mul_mat_puli_t1_soa(*cuda_ctx, node->src[0], node->src[1], mul, cast->src[0]);
+        return 2;
+    }
+
+    // per-channel sign: x2 = x * cast(sign), out = hadamard(x2)
+    if ((ggml_cuda_puli_fuse_mask() & 2) && node->op == GGML_OP_CPY && node->type == GGML_TYPE_F32 && node->src[0] &&
+            node->src[0]->type == GGML_TYPE_F16 && ggml_is_contiguous(node) &&
+            node->ne[1] == 1 && node->ne[2] == 1 && node->ne[3] == 1) {
+        if (i + 3 >= cgraph->n_nodes) {
+            return 0;
+        }
+
+        ggml_tensor * mul   = cgraph->nodes[i + 1];
+        ggml_tensor * shape = cgraph->nodes[i + 2];
+        ggml_tensor * mm    = cgraph->nodes[i + 3];
+
+        if (mul->op != GGML_OP_MUL || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
+                !(mul->src[0] == node || mul->src[1] == node)) {
+            return 0;
+        }
+        const ggml_tensor * x = mul->src[0] == node ? mul->src[1] : mul->src[0];
+        if (!x || x->type != GGML_TYPE_F32 || x->ne[0] != node->ne[0] || (x->ne[0] % 512) != 0 ||
+                !ggml_is_contiguous(x)) {
+            return 0;
+        }
+        if (shape->op != GGML_OP_RESHAPE || shape->src[0] != mul || shape->ne[0] != 512) {
+            return 0;
+        }
+        if (mm->op != GGML_OP_MUL_MAT || mm->src[1] != shape || mm->src[0]->ne[0] != 512 ||
+                mm->src[0]->ne[1] != 512 || ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_IS_HADAMARD) {
+            return 0;
+        }
+        if (ggml_is_empty(x) || ggml_is_empty(mm) || !ggml_cuda_puli_can_fuse(cgraph, i, 4, i + 3)) {
+            return 0;
+        }
+        const int out_nodes[] = { i + 3 };
+        GGML_ASSERT(x != node->src[0] && x != mul);
+        if (!ggml_cuda_check_fusion_memory_ranges(cgraph, i, 4, out_nodes, 1, x)) {
+            return 0;
+        }
+        ggml_cuda_op_fwht_signed(*cuda_ctx, x, node->src[0], x->ne[0] / 512, mm);
+        return 3;
+    }
+
+    return 0;
+}
+
 // try and fuse nodes and return the number of nodes to skip
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    if (int n = ggml_cuda_try_fuse_puli(cuda_ctx, cgraph, i)) {
+        return n;
+    }
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
     }

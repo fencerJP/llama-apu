@@ -7155,6 +7155,40 @@ struct test_mul_mat_hadamard : public test_mul_mat {
     }
 };
 
+// GGML_TYPE_PULI_T1: no from_float, so fill valid packed blocks directly
+struct test_mul_mat_puli_t1 : public test_mul_mat {
+    test_mul_mat_puli_t1(int64_t m, int64_t n, int64_t k)
+        : test_mul_mat(GGML_TYPE_PULI_T1, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}) {}
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::mt19937 rng(42);
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_PULI_T1) {
+                init_tensor_uniform(t);
+                continue;
+            }
+            const size_t nbytes = ggml_nbytes(t);
+            std::vector<uint8_t> data(nbytes);
+            // 29-byte block: 26 qs bytes, 2 gain bytes, 1 scale byte
+            for (size_t i = 0; i < nbytes; i += 29) {
+                for (int j = 0; j < 25; ++j) {
+                    data[i + j] = (uint8_t) (rng() % 243);
+                }
+                data[i + 25] = (uint8_t) (rng() % 27);
+                data[i + 26] = (uint8_t) (rng() & 0xFF);
+                data[i + 27] = (uint8_t) (rng() & 0xFF);
+                data[i + 28] = (uint8_t) (rng() & 0xFF);
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, nbytes);
+        }
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "MUL_MAT_PULI_T1";
+    }
+};
+
 // FP4 W4A8 path (GGML_PREC_Q8 on src1 disallows 4-bit activations)
 struct test_mul_mat_w4a8 : public test_mul_mat {
     test_mul_mat_w4a8(ggml_type type_a = GGML_TYPE_NVFP4, ggml_type type_b = GGML_TYPE_F32,
@@ -14340,6 +14374,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 8192, 1, 5120, {128, 1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 8192, 512, 5120, {128, 1}, {1, 1}));
 #endif
+
+    // PULI_T1 (ternary): odd shapes around the GEMV and prefill paths
+    for (int64_t m : { 17, 129, 1025 }) {
+        for (int64_t n : { 1, 2, 7 }) {
+            for (int64_t k : { 128, 512, 6656 }) {
+                test_cases.emplace_back(new test_mul_mat_puli_t1(m, n, k));
+            }
+        }
+    }
 
     for (ggml_type type_a : all_types) {
         for (int i = 1; i < 10; ++i) {

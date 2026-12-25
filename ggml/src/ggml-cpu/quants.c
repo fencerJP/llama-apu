@@ -601,6 +601,39 @@ void ggml_vec_dot_tq2_0_q8_K_generic(int n, float * GGML_RESTRICT s, size_t bs, 
     *s = sumf;
 }
 
+void ggml_vec_dot_puli_t1_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+    assert(n % QK_PULI_T1 == 0);
+    assert(nrc == 1);
+    UNUSED(nrc);
+    UNUSED(bx);
+    UNUSED(by);
+    UNUSED(bs);
+
+    const block_puli_t1 * GGML_RESTRICT x = vx;
+    const block_q8_0  * GGML_RESTRICT y = vy;
+
+    const int nb = n / QK_PULI_T1;
+    float sumf = 0.0f;
+
+    for (int i = 0; i < nb; ++i) {
+        float w[QK_PULI_T1];
+        dequantize_row_puli_t1(&x[i], w, QK_PULI_T1);
+
+        for (int j = 0; j < QK_PULI_T1 / QK8_0; ++j) {
+            const block_q8_0 * GGML_RESTRICT yb = &y[i*(QK_PULI_T1/QK8_0) + j];
+            const float dy = GGML_CPU_FP16_TO_FP32(yb->d);
+
+            float sumi = 0.0f;
+            for (int k = 0; k < QK8_0; ++k) {
+                sumi += w[j*QK8_0 + k] * (float) yb->qs[k];
+            }
+            sumf += dy * sumi;
+        }
+    }
+
+    *s = sumf;
+}
+
 void ggml_vec_dot_q2_K_q8_K_generic(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(nrc == 1);
     UNUSED(nrc);
