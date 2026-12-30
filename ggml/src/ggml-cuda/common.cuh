@@ -1679,6 +1679,8 @@ struct ggml_backend_cuda_context {
 #endif
 
     int curr_stream_no = 0;
+    // OMNI EXTENSION: O5 causal HiFT backends opt in (ggml_backend_cuda_set_conv_transpose_1d_ranged).
+    bool conv_transpose_1d_ranged = false;
 
 #ifdef USE_CUDA_GRAPH
     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context

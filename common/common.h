@@ -662,6 +662,21 @@ struct common_params {
 
     // multimodal models (see tools/mtmd)
     struct common_params_model mmproj;
+
+    // Omni (MiniCPM-o / audio / TTS / Token2Wav) options
+    std::string apm_model;
+    std::string vpm_model;
+    std::string tts_model;
+    std::string projector_model;
+    int32_t     tts_n_ctx = 0;
+    std::string vpm_preprocess = "cpu";
+    std::string vision_coreml_model_path;
+    std::string vision_trt_engine_path;
+    std::string token2wav_coreml_model_path;
+    std::string token2wav_trt_vocoder_engine;
+    int32_t     moe_slot_bank = 0;
+    int32_t     moe_decode_window = 0;
+    int32_t     moe_prefill_resident = 0;
     bool mmproj_use_gpu = true;                 // use GPU for multimodal model
     ggml_backend_dev_t mmproj_device = nullptr; // GPU device to use for multimodal model
     bool no_mmproj = false;                     // explicitly disable multimodal model

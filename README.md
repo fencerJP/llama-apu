@@ -68,11 +68,12 @@ flowchart TD
 
 ## 🚀 Key Features
 
-### Automatic System RAM Engram Placement (`Unreleased`)
-- **Zero-VRAM Engram Offload:** Automatically places Engram tensors (`per_layer_token_embd` and `blk.*.engram_*`) into host System RAM (`CPU` / `CPU_Mapped`, excluding `ROCm_Host`) instead of GPU VRAM, while honoring explicit `-ot` (`tensor_buft_overrides`) overrides.
-- **Accurate VRAM Estimation:** Excludes System RAM Engram bytes (`engram_bytes`) from VRAM capacity estimates in `common/optimize.{h,cpp}`.
+### 1. MiniCPM-o 5.5 Omni Stack, System RAM Engram & Upstream Sync (`v0.14.0`)
+- **MiniCPM-o 5.5 Omni (Audio / TTS / Token2Wav / Full-Duplex):** Ports `tools/omni/` (`libomni.so`, `omni_fc_protocol`, `llama-omni-cli`, `audition.cpp`, `vision.cpp`, `token2wav/` causal HiFT vocoder, `voxcpm2/`) plus the opt-in bit-identical `conv_transpose_1d_ranged_kernel` HIP/CUDA extension (`ggml_backend_cuda_set_conv_transpose_1d_ranged`). Verified `test_decoder_pos_minicpmv4_7` (PR #30510 / #30508 marker positions, 362/362 assertions PASS).
+- **Zero-VRAM Engram Offload:** Automatically places Engram tensors (`per_layer_token_embd` and `blk.*.engram_*`) into host System RAM (`CPU` / `CPU_Mapped`, excluding `ROCm_Host`) instead of GPU VRAM, while honoring explicit `-ot` (`tensor_buft_overrides`) overrides and excluding `engram_bytes` from VRAM estimates (`common/optimize.{h,cpp}`).
+- **Upstream Sync (`b12531` → `b13810`, `ggml 1.3.0`, `llama.cpp 1.2.0-dev`):** Integrates applicable `x86_64` CPU and `ROCm`/`HIP` (`gfx1150`) improvements (including `8fac5f182` inactive `MUL_MAT_ID` skip, `argsort.cu` wide rows, `cumsum.cu` non-CUB long-row split, trimmed `fattn` instantiations, `qwen4`/`qwen4exp`/`minicpmo5.5` text+vision).
 
-### 1. RDNA 3.5 Kernel Boosts, Native BF16 KV & Ternary GPU Offload (`v0.13.0`)
+### 2. RDNA 3.5 Kernel Boosts, Native BF16 KV & Ternary GPU Offload (`v0.13.0`)
 - **MMB BF16-WMMA Prefill GEMM & HIP `MMQ` Tuning:** Accelerates quantized prompt ingestion on `gfx1150` by **+89% to +152%** on 8B–27B Q6_K dense models (`Dolphin3-8B` `pp4096`: `153.09 → 385.41 t/s`) and **+20% to +124%** on 35B MoE (`RavenX-35B` `q8_0` KV `pp2048`: `225.85 → 505.45 t/s`), alongside `ggml_cuda_grid_stall_pad`, HIP `mul24`/`v_perm_b32`, and sorted-key `topk-moe`.
 - **Chunked Gated Delta Net (GDN) Prefill:** Adds `gfx11` BF16 WMMA chunked GDN prefill (+19%–20% long-prompt prefill on `NeoHorse-1-4B` `pp2048`/`pp4096`) with `GGML_CUDA_GDN_CHUNKED` / `GGML_CUDA_GDN_CHUNKED_BF16` controls.
 - **Native BF16 KV Cache & Flash-Attention:** Full BF16 KV cache support (`-ctk bf16 -ctv bf16`) with native BF16 FA tile dispatch, BF16 fused RoPE, and `gfx11` masked-V signed-zero sanitization.
