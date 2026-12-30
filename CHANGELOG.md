@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.14.0] - 2026-12-30
+
+**MiniCPM-o 5.5 Omni Stack (Audio / TTS / Token2Wav), System RAM Engram Placement & Upstream Sync (`b12531` → `b13810`).**
+
 ### Added
 - **MiniCPM-o 5.5 Omni Stack (Audio / TTS / Token2Wav / Full-Duplex) from `tc-mb/llama.cpp-omni`**:
   - Ported `tools/omni/` (`libomni.so`, `omni_fc_protocol`, `llama-omni-cli`, `audition.cpp`, `vision.cpp`, `tts-condition-graph.cpp`, `token2wav/` with `causal-vocoder.cpp`, `voxcpm2/`, and unit tests) wired via `tools/CMakeLists.txt`.
