@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **MiniCPM-o 5.5 Omni Stack (Audio / TTS / Token2Wav / Full-Duplex) from `tc-mb/llama.cpp-omni`**:
+  - Ported `tools/omni/` (`libomni.so`, `omni_fc_protocol`, `llama-omni-cli`, `audition.cpp`, `vision.cpp`, `tts-condition-graph.cpp`, `token2wav/` with `causal-vocoder.cpp`, `voxcpm2/`, and unit tests) wired via `tools/CMakeLists.txt`.
+  - Added opt-in bit-identical `conv_transpose_1d_ranged_kernel` HIP/CUDA extension (`ggml_backend_cuda_set_conv_transpose_1d_ranged`) in `ggml/src/ggml-cuda/{common.cuh,conv-transpose-1d.cu,ggml-cuda.cu}` for fast causal HiFT iSTFT overlap-add.
+  - Added `llama_map_file_readonly` and `llama_init_for_external_head` in `src/llama-ext.h`, `src/llama-mmap.cpp`, and `src/llama-context.cpp`, plus omni options in `common/common.h`.
+  - Added compatibility shims in `tools/omni/{omni.cpp,vision.cpp,token2wav/token2wav-impl.cpp,token2wav/causal-vocoder.cpp,test/test_tts_head.cpp}` for `llama-apu` (`b13810+`) removed deprecated `llama.h` aliases and fork-specific extensions (`moe_slot_bank`/`partial_load`/CUDA vision preproc).
+  - Verified **PR #30510 / #30508** MiniCPM-V 4.7 / MiniCPM-o 5.5 image marker M-RoPE positions are already present in `master` (`test_decoder_pos_minicpmv4_7`: 362/362 assertions passing).
+
 ### Changed
 - **Upstream `ggml-org/llama.cpp` Sync (`3e09b6332` / `b13537` -> `2bbde6cd1` / `b13810`, targeting `x86_64` CPU + `ROCm`/`HIP` `gfx1150`)**:
   - Evaluated **273** upstream commits: cherry-picked **75** clean commits plus **1** manually applied CPU optimization (`8fac5f182` skip inactive `MUL_MAT_ID` row conversions in `ggml/src/ggml-cpu/ggml-cpu.c`).

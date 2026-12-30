@@ -4601,6 +4601,12 @@ llama_context_params llama_context_default_params() {
     return result;
 }
 
+llama_context * llama_init_for_external_head(
+                 llama_model * model,
+        llama_context_params   params) {
+    return llama_init_from_model(model, params);
+}
+
 llama_context * llama_init_from_model(
                  llama_model * model,
         llama_context_params   params) {

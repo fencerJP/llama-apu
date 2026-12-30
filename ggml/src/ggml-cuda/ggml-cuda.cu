@@ -4862,6 +4862,14 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_unregister_host_buffer") == 0) {
         return (void *)ggml_backend_cuda_unregister_host_buffer;
     }
+    // OMNI EXTENSION: per-backend opt-in to the bit-identical ranged conv_transpose_1d kernel,
+    // used by the O5 causal HiFT vocoder backends only.
+    if (strcmp(name, "ggml_backend_cuda_set_conv_transpose_1d_ranged") == 0) {
+        return (void *) +[](ggml_backend_t backend, bool enable) {
+            GGML_ASSERT(ggml_backend_is_cuda(backend));
+            static_cast<ggml_backend_cuda_context *>(backend->context)->conv_transpose_1d_ranged = enable;
+        };
+    }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
     }

@@ -9,12 +9,20 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 //
 // llama architecture queries
 //
+
+// Share a read-only file mapping without prefaulting its pages. An unsupported
+// mapping backend returns an empty handle; file and mapping errors throw.
+LLAMA_API std::shared_ptr<const uint8_t> llama_map_file_readonly(const char * path, size_t & size);
+
+// Use final hidden states with a caller-owned output head.
+LLAMA_API llama_context * llama_init_for_external_head(llama_model * model, llama_context_params params);
 
 // all the LLM architectures known to the library
 LLAMA_API std::vector<llm_arch> llama_arch_all();
