@@ -1682,6 +1682,15 @@ void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
         const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
 
+void ggml_cuda_mul_mat_q_q8_0_raw(
+        ggml_backend_cuda_context & ctx, const char * src0_q8_0_d,
+        int64_t ne00, int64_t ne01_tile, const char * src1_q8_1_d,
+        const ggml_tensor * src1, ggml_tensor * dst, int64_t row0_dst);
+
+void ggml_cuda_quantize_mmq_q8_1_for_q8_0(
+        ggml_backend_cuda_context & ctx, const ggml_tensor * src1,
+        ggml_cuda_pool_alloc<char> & src1_q8_1, int64_t ne01_max);
+
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts);
 
 // prec_requested: the src1 precision requested by the fused MUL_MATs.

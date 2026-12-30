@@ -141,6 +141,8 @@ static __device__ __forceinline__ int apply_ksigns(const uint32_t grid, const ui
 #define VDR_Q2_0_Q8_1_MMVQ 1  // Process one 32-element chunk at a time for parallelism
 #define VDR_Q2_0_Q8_1_MMQ  2  // Q2_0 group 64: 128 bits (4 ints) per block, 2 32-element chunks
 
+#define VDR_PULI_T1_Q8_1_MMVQ 1  // One 32-element chunk per thread, same as Q1_0
+
 #define VDR_Q4_0_Q8_1_MMVQ 2
 #define VDR_Q4_0_Q8_1_MMQ  4
 
@@ -1091,6 +1093,54 @@ static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
     // Apply Q2_0's single scale and this chunk's Q8_1 scale
     const float d8 = __low2float(bq8_1_chunk->ds);
     return d2 * d8 * sumi;
+}
+
+// PULI_T1: 5 base-3 trits per byte, 2-bit gain per 16 weights, uint8 log scale per 128.
+static __device__ __forceinline__ float puli_gain(const int g) {
+    return g == 0 ? 0.62f : g == 1 ? 0.86f : g == 2 ? 1.12f : 1.48f;
+}
+
+static __device__ __forceinline__ float vec_dot_puli_t1_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_puli_t1 * bq  = (const block_puli_t1 *) vbq + kbx;
+    const block_q8_1    * bq8 = bq8_1 + iqs;
+
+    const float d = exp2f((bq->s - 128.0f) / 24.0f);
+
+    // one gain per 16 weights, hoisted out of the inner loop
+    const int base = iqs * 32;
+    const float gain0 = puli_gain((bq->g[(base)      / 64] >> (2 * (((base)      / 16) % 4))) & 3);
+    const float gain1 = puli_gain((bq->g[(base + 16) / 64] >> (2 * (((base + 16) / 16) % 4))) & 3);
+
+    // decode whole bytes, 5 trits each, with constant divisors from the divmod chain
+    const int b0     = base / 5;
+    const int off    = base - 5 * b0;
+    const int nbytes = (off + 32 + 4) / 5;
+
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+
+    int pos = -off;
+    for (int bi = 0; bi < nbytes; ++bi) {
+        uint8_t v = bq->qs[b0 + bi];
+#pragma unroll
+        for (int p = 0; p < 5; ++p) {
+            const int digit = v % 3;
+            v /= 3;
+            if (pos >= 0 && pos < 32) {
+                const float t = (float) (digit - 1) * (float) bq8->qs[pos];
+                if (pos < 16) {
+                    acc0 += t;
+                } else {
+                    acc1 += t;
+                }
+            }
+            ++pos;
+        }
+    }
+
+    return d * __low2float(bq8->ds) * (gain0 * acc0 + gain1 * acc1);
 }
 
 static __device__ __forceinline__ float vec_dot_q4_0_q8_1(

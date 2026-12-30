@@ -48,6 +48,7 @@
 #include "ggml-cuda/pool2d.cuh"
 #include "ggml-cuda/pool1d.cuh"
 #include "ggml-cuda/quantize.cuh"
+#include "ggml-cuda/puli_t1.cuh"
 #include "ggml-cuda/rope.cuh"
 #include "ggml-cuda/roll.cuh"
 #include "ggml-cuda/scale.cuh"
@@ -1085,6 +1086,16 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    if (tensor->type == GGML_TYPE_PULI_T1) {
+        // The device copy is SoA-repacked, so only a whole-tensor upload is meaningful.
+        GGML_ASSERT(offset == 0 && size == ggml_nbytes(tensor) &&
+                "PULI_T1 uploads must transfer the whole tensor (SoA repack)");
+        if (ggml_cuda_puli_t1_can_repack(tensor)) {
+            ggml_cuda_puli_t1_repack_upload((uint8_t *) tensor->data, data, size, tensor->ne[1], tensor->ne[0] / QK_PULI_T1, cudaStreamPerThread);
+            return;
+        }
+        GGML_LOG_WARN_ONCE("PULI_T1 tensor uploaded without SoA repack (unsupported shape)\n");
+    }
 #if defined(GGML_USE_HIP)
     if (size >= GGML_CUDA_H2D_STAGE_THRESHOLD &&
         GGML_CUDA_CC_IS_RDNA3_5(ggml_cuda_info().devices[ctx->device].cc)) {
@@ -1101,6 +1112,10 @@ static void ggml_backend_cuda_buffer_get_tensor(ggml_backend_buffer_t buffer, co
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+    if (tensor->type == GGML_TYPE_PULI_T1 && ggml_cuda_puli_t1_can_repack(tensor) && offset == 0 && size == ggml_nbytes(tensor)) {
+        ggml_cuda_puli_t1_unpack_download(data, (const uint8_t *) tensor->data, size, tensor->ne[1], tensor->ne[0] / QK_PULI_T1, cudaStreamPerThread);
+        return;
+    }
     CUDA_CHECK(cudaMemcpyAsync(data, (const char *) tensor->data + offset, size, cudaMemcpyDeviceToHost, cudaStreamPerThread));
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
@@ -2154,6 +2169,14 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     }
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
+        return false;
+    }
+
+    if (src0->type == GGML_TYPE_PULI_T1 && ggml_cuda_puli_t1_can_repack(src0)
+            && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32
+            && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1
+            && (ne00 % MATRIX_ROW_PADDING) == 0 && dst->nb[0] == sizeof(float)) {
+        ggml_cuda_mul_mat_puli_t1_soa(ctx, src0, src1, dst);
         return false;
     }
 
@@ -4245,6 +4268,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_F16:
                     case GGML_TYPE_Q1_0:
                     case GGML_TYPE_Q2_0:
+                    case GGML_TYPE_PULI_T1:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:

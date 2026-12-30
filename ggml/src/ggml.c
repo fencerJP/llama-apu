@@ -700,6 +700,14 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .to_float                 = (ggml_to_float_t) dequantize_row_q2_0,
         .from_float_ref           = (ggml_from_float_t) quantize_row_q2_0_ref,
     },
+    [GGML_TYPE_PULI_T1] = {
+        .type_name                = "puli_t1",
+        .blck_size                = QK_PULI_T1,
+        .type_size                = sizeof(block_puli_t1),
+        .is_quantized             = true,
+        .to_float                 = (ggml_to_float_t) dequantize_row_puli_t1,
+        .from_float_ref           = NULL,
+    },
     [GGML_TYPE_Q4_0] = {
         .type_name                = "q4_0",
         .blck_size                = QK4_0,

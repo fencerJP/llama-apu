@@ -405,6 +405,81 @@ void ggml_cuda_mul_mat_q(
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 
+void ggml_cuda_quantize_mmq_q8_1_for_q8_0(
+        ggml_backend_cuda_context & ctx, const ggml_tensor * src1,
+        ggml_cuda_pool_alloc<char> & src1_q8_1, const int64_t ne01_max) {
+    GGML_ASSERT(src1->type == GGML_TYPE_F32);
+    const int64_t ne10 = src1->ne[0];
+    const int64_t ne11 = src1->ne[1];
+    const int64_t ne12 = src1->ne[2];
+    const int64_t ne13 = src1->ne[3];
+    const size_t ts_src1 = ggml_type_size(src1->type);
+    const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+    const int device = ggml_cuda_get_device();
+    const int cc = ggml_cuda_info().devices[device].cc;
+    const size_t smpbo = ggml_cuda_info().devices[device].smpbo;
+    const bool fallback = ne01_max % 128 != 0;
+
+    int nthreads_best = 0;
+    const int J_best = ggml_cuda_mmq_get_J_best(GGML_TYPE_Q8_0, ne11, fallback, cc, smpbo, GGML_PREC_Q8, &nthreads_best);
+    GGML_ASSERT(J_best > 0);
+    const size_t src1_load_chunk_size = nthreads_best * sizeof(int);
+    const size_t src1_q8_1_padding = ((J_best * sizeof(block_q8_1_mmq) + src1_load_chunk_size - 1) / src1_load_chunk_size)
+        * src1_load_chunk_size;
+
+    const size_t nbytes_src1_q8_1 = (size_t)ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1_mmq)/QK8_1_MMQ + src1_q8_1_padding;
+    src1_q8_1.alloc(nbytes_src1_q8_1);
+
+    const int64_t s11 = src1->nb[1] / ts_src1;
+    const int64_t s12 = src1->nb[2] / ts_src1;
+    const int64_t s13 = src1->nb[3] / ts_src1;
+    quantize_mmq_q8_1_cuda(src1->data, src1->type, nullptr, src1_q8_1.get(), GGML_TYPE_Q8_0,
+                           ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, ctx.stream());
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void ggml_cuda_mul_mat_q_q8_0_raw(
+        ggml_backend_cuda_context & ctx, const char * src0_q8_0_d,
+        const int64_t ne00, const int64_t ne01_tile, const char * src1_q8_1_d,
+        const ggml_tensor * src1, ggml_tensor * dst, const int64_t row0_dst) {
+    GGML_ASSERT(src1->type == GGML_TYPE_F32);
+    GGML_ASSERT(dst->type  == GGML_TYPE_F32);
+    GGML_ASSERT((ne00 % MATRIX_ROW_PADDING) == 0);
+    GGML_ASSERT((ne00 % QK8_0) == 0);
+
+    const int64_t ne10 = src1->ne[0];
+    const int64_t ne11 = src1->ne[1];
+    const int64_t ne12 = src1->ne[2];
+    const int64_t ne13 = src1->ne[3];
+    const int64_t ne1  = dst->ne[1];
+    const size_t ts_dst = ggml_type_size(dst->type);
+    const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
+    const int device = ggml_cuda_get_device();
+    const int cc = ggml_cuda_info().devices[device].cc;
+    const size_t smpbo = ggml_cuda_info().devices[device].smpbo;
+    const bool fallback = ne01_tile % 128 != 0;
+
+    int nthreads_best = 0;
+    const int J_best = ggml_cuda_mmq_get_J_best(GGML_TYPE_Q8_0, ne11, fallback, cc, smpbo, GGML_PREC_Q8, &nthreads_best);
+    const int ntj = (ne1 + J_best - 1) / J_best;
+
+    const int64_t s01 = ne00 / QK8_0;
+    const int64_t s1  = dst->nb[1] / ts_dst;
+    const int64_t s2  = dst->nb[2] / ts_dst;
+    const int64_t s3  = dst->nb[3] / ts_dst;
+    const int64_t s12_q = ne11 * ne10_padded * sizeof(block_q8_1) / (QK8_1 * sizeof(int));
+    const int64_t s13_q = ne12 * s12_q;
+
+    const mmq_args args = {
+        src0_q8_0_d, GGML_TYPE_Q8_0, (const int *) src1_q8_1_d, nullptr, nullptr, (float *) dst->data + row0_dst,
+        nullptr,
+        ne00, ne01_tile, ne1, s01, ne11, s1,
+        1, ne12, 0, s12_q, s2,
+        1, ne13, 0, s13_q, s3,
+        ntj, J_best};
+    mul_mat_q_case<GGML_TYPE_Q8_0, GGML_PREC_Q8>(ctx, args, ctx.stream());
+}
+
 bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts) {
 #ifdef GGML_CUDA_FORCE_CUBLAS
     return false;
