@@ -532,6 +532,10 @@ struct server_slot {
         if (!llama_get_memory(ctx_tgt)) {
             return false;
         }
+        // the spans of a batch are lost when the next one is decoded
+        if (!task->pool.span.empty()) {
+            return false;
+        }
         // context can be chunked/split if the pooling type is LAST
         const auto pooling = llama_pooling_type(ctx_tgt);
         if (pooling == LLAMA_POOLING_TYPE_LAST) {
@@ -549,7 +553,7 @@ struct server_slot {
     }
 
     // set the span and attn scope of the last entry from prompt token i
-    void set_batch_decision(server_batch & batch, int32_t i) const {
+    void set_batch_span(server_batch & batch, int32_t i) const {
         const auto & decision = task->decision;
         if (!decision.span.empty() && decision.span[i] != 0) {
             batch.set_span(batch.size() - 1, decision.span[i], decision.span_types[decision.span[i] - 1]);
@@ -557,13 +561,17 @@ struct server_slot {
         if (!decision.attn_scope.empty()) {
             batch.set_attn_scope(batch.size() - 1, decision.attn_scope[i]);
         }
+        if (!task->pool.span.empty() && task->pool.span[i] != 0) {
+            batch.set_span(batch.size() - 1, task->pool.span[i], LLAMA_POOL_SPAN_TYPE_DEFAULT);
+        }
     }
 
     bool can_batch_with(server_slot & other_slot) const {
         GGML_ASSERT(task);
 
-        // a joint decision head reads the whole batch
-        if (!task->decision.span.empty() || !other_slot.task->decision.span.empty()) {
+        // span ids are per batch, the spans of two tasks would mix
+        if (!task->decision.span.empty() || !other_slot.task->decision.span.empty() ||
+            !task->pool.span.empty()     || !other_slot.task->pool.span.empty()) {
             return false;
         }
 
@@ -1323,7 +1331,7 @@ private:
             mmproj_usage_t_us = ggml_time_us() - t_start;
         }
 
-        // optionally fit mmproj memory usage
+        // optionally fit mmproj memory usage, also read by --moe-cache-fit as its margin
         // on resume params_base already holds the margin from the first load
         if (has_mmproj && params_base.fit_params && !is_resume) {
             const auto & mmproj_mem = mmproj_usage.backend_mem_usage;
@@ -1818,7 +1826,8 @@ private:
                 /* media_path            */ params_base.media_path,
                 /* media_allow_private   */ params_base.media_allow_private_urls,
                 /* force_pure_content    */ params_base.force_pure_content_parser,
-                /* json_schema           */ params_base.sampling.json_schema
+                /* json_schema           */ params_base.sampling.json_schema,
+                /* prompt_hints          */ params_base.prompt_hints,
             };
 
             {
@@ -1850,9 +1859,6 @@ private:
     }
 
     server_slot * get_slot_by_id(int id_slot) {
-        // note: allow id_slot to be out of bounds (wrap around)
-        id_slot = id_slot % slots.size();
-
         for (server_slot & slot : slots) {
             if (slot.id == id_slot) {
                 return &slot;
@@ -2521,6 +2527,45 @@ private:
         const int n_embd_out = llama_model_n_embd_out(model_tgt);
 
         std::vector<float> embd_res(n_embd_out, 0.0f);
+
+        const auto & pool = slot.task->pool;
+        if (!pool.groups.empty()) {
+            // join the spans of each group: mean weighted by n_tokens, or the first / last span for cls / last
+            const auto pooling = llama_pooling_type(slot.ctx_tgt);
+            std::vector<int32_t> n_span_tokens(LLAMA_MAX_POOL_SPANS + 1, 0);
+            for (const int32_t id : pool.span) {
+                n_span_tokens[id]++;
+            }
+            for (const auto & group : pool.groups) {
+                std::vector<float> sum(n_embd_out, 0.0f);
+                int32_t n_tokens = 0;
+                for (size_t k = 0; k < group.size(); k++) {
+                    const int32_t id = group[k];
+                    const float * embd = llama_get_embeddings_pool_span(slot.ctx_tgt, id);
+                    if (embd == nullptr) {
+                        send_error(slot, "failed to get the embeddings of a pool group", ERROR_TYPE_SERVER);
+                        return;
+                    }
+                    if (pooling == LLAMA_POOLING_TYPE_MEAN) {
+                        for (int j = 0; j < n_embd_out; j++) {
+                            sum[j] += embd[j] * n_span_tokens[id];
+                        }
+                        n_tokens += n_span_tokens[id];
+                    } else if ((pooling == LLAMA_POOLING_TYPE_CLS && k == 0) || (pooling == LLAMA_POOLING_TYPE_LAST && k + 1 == group.size())) {
+                        std::copy(embd, embd + n_embd_out, sum.begin());
+                    }
+                }
+                if (pooling == LLAMA_POOLING_TYPE_MEAN) {
+                    for (float & v : sum) {
+                        v /= n_tokens;
+                    }
+                }
+                common_embd_normalize(sum.data(), embd_res.data(), n_embd_out, slot.task->params.embd_normalize);
+                res->embedding.push_back(embd_res);
+            }
+            queue_results.send(std::move(res));
+            return;
+        }
 
         for (int i = 0; i < batch.size(); ++i) {
             if (!batch.tokens[i].output || batch.tokens[i].seq_id != slot.id) {
@@ -4642,7 +4687,7 @@ private:
                             /* pos       = */ slot.prompt.tokens.pos_next(),
                             /* output    = */ slot.need_embd(),
                             /* is_prompt = */ true);
-                        slot.set_batch_decision(batch, slot.prompt.n_tokens());
+                        slot.set_batch_span(batch, slot.prompt.n_tokens());
                         slot.prompt.tokens.push_back(cur_tok);
 
                         // break at the last user message, or at user messages at least min step past the last checkpoint
@@ -4770,7 +4815,7 @@ private:
                     /* output    = */ slot.need_embd(),
                     /* is_prompt = */ true);
                 GGML_ASSERT(add_ok);
-                slot.set_batch_decision(batch, cur_token_idx);
+                slot.set_batch_span(batch, cur_token_idx);
                 slot.prompt.tokens.push_back(cur_tok);
                 continue;
             }
@@ -6290,7 +6335,8 @@ void server_routes::init_routes() {
             json::parse(req.body),
             meta->chat_params.tmpls.get(),
             req.files,
-            files);
+            files,
+            meta->chat_params.force_pure_content);
         SRV_DBG("%s\n", "Request converted: OpenAI Transcriptions -> OpenAI Chat Completions");
         SRV_DBG("converted request: %s\n", body.dump().c_str());
         common_chat_session session;
@@ -6580,8 +6626,8 @@ void server_routes::init_routes() {
     // same with handle_chat_completions, but without inference part
     this->post_apply_template = [this](const server_http_req & req) {
         auto res = create_response();
-        std::vector<raw_buffer> files; // dummy, unused
-        common_chat_session session;   // dummy, unused
+        std::vector<raw_buffer> files;
+        common_chat_session session;
         json body = json::parse(req.body);
         json data = oaicompat_chat_params_parse(
             ctx_server.vocab,
@@ -6589,6 +6635,12 @@ void server_routes::init_routes() {
             meta->chat_params,
             files,
             session);
+        // /completion uses the server marker, while chat uses a fresh marker for each request.
+        if (!files.empty()) {
+            std::string prompt = data.at("prompt");
+            string_replace_all(prompt, session.media_marker(), get_media_marker());
+            data.at("prompt") = std::move(prompt);
+        }
         res->ok({{ "prompt", std::move(data.at("prompt")) }});
         return res;
     };
@@ -7020,6 +7072,44 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
         }
     }
 
+    // one output per group of token ranges, pooled with the pooling type of the server
+    std::vector<int32_t> pool_span;
+    std::vector<std::vector<int32_t>> pool_groups;
+    if (body.contains("pool_groups")) {
+        if (res_type != TASK_RESPONSE_TYPE_NONE) {
+            res->error(format_error_response("\"pool_groups\" is only supported by the /embedding endpoint", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        if (meta->pooling_type != LLAMA_POOLING_TYPE_MEAN && meta->pooling_type != LLAMA_POOLING_TYPE_CLS && meta->pooling_type != LLAMA_POOLING_TYPE_LAST) {
+            res->error(format_error_response("\"pool_groups\" needs the server to be started with --pooling mean, cls or last", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        if (tokenized_prompts.size() != 1 || tokenized_prompts[0].has_mtmd) {
+            res->error(format_error_response("\"pool_groups\" needs exactly one text input", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        const std::string unit = json_value(body, "pool_unit", std::string("token"));
+        if (unit != "token" && unit != "byte") {
+            res->error(format_error_response("\"pool_unit\" must be \"token\" or \"byte\"", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        if (unit == "byte" && !prompt.is_string()) {
+            res->error(format_error_response("\"pool_unit\": \"byte\" needs the input to be a string", ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+        try {
+            const llama_tokens tokens = tokenized_prompts[0].get_text_tokens();
+            std::vector<size_t> byte_offsets;
+            if (unit == "byte") {
+                byte_offsets = tokens_byte_offsets(ctx_server.vocab, tokens, prompt.get<std::string>());
+            }
+            parse_pool_groups(body.at("pool_groups"), tokens.size(), unit == "byte" ? &byte_offsets : nullptr, LLAMA_MAX_POOL_SPANS, pool_span, pool_groups);
+        } catch (const std::invalid_argument & e) {
+            res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
+            return res;
+        }
+    }
+
     int embd_normalize = params.embd_normalize;
     if (body.count("embd_normalize") != 0) {
         embd_normalize = body.at("embd_normalize").get<int>();
@@ -7042,6 +7132,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(cons
             // OAI-compat
             task.params.res_type = res_type;
             task.params.embd_normalize = embd_normalize;
+            task.pool.span   = pool_span;
+            task.pool.groups = pool_groups;
 
             tasks.push_back(std::move(task));
         }

@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Upstream `ggml-org/llama.cpp` Sync (`3e09b6332` / `b13537` -> `2bbde6cd1` / `b13810`, targeting `x86_64` CPU + `ROCm`/`HIP` `gfx1150`)**:
+  - Evaluated **273** upstream commits: cherry-picked **75** clean commits plus **1** manually applied CPU optimization (`8fac5f182` skip inactive `MUL_MAT_ID` row conversions in `ggml/src/ggml-cpu/ggml-cpu.c`).
+  - Skipped **142** unsupported-hardware/CI/UI/docs/vendor commits (Vulkan, OpenCL, SYCL, Metal, Hexagon, WebGPU, CANN, MUSA, zDNN, ZenDNN, OpenVINO, ET, HRX, RPC, ARM/RISC-V/PowerPC/s390x/LoongArch/WASM/AMX, NVIDIA-only arch tuning, plus `HGGC` backend and `nvcc <= 12.6` workaround).
+  - Recorded **53** conflicting or prerequisite-dependent commits for selective follow-up (including `333ab2e26` `mmq-few.cu`, `5c9cd370b` `common-float.cuh`, `7106edaff` upstream `staged_memcpy` batching, and `f8de65784` `norm.cu` `__launch_bounds__`).
+  - Compatibility fixes: removed duplicate `case GGML_OP_GLU:` in `ggml/src/ggml-alloc.c` (preserving `ggml_glu_inplace()`), removed unused `has_device_embd()` guard in `src/llama-context.cpp`, and removed unused `params_base.moe_cache_fit` check in `tools/server/server-context.cpp`.
 - **Upstream `ggml-org/llama.cpp` Sync (`a105b1924` / `b13004` -> `3e09b6332` / `b13537`, ignoring unsupported hardware)**:
   - Cherry-picked **156** clean commits from `upstream/master` (skipping **272** unsupported hardware/CI/docs/UI-only commits across Vulkan, OpenCL, SYCL, Metal, Hexagon, WebGPU, CANN, MUSA, zDNN, ZenDNN, OpenVINO, ET, HRX, RPC, ARM/RISC-V/PPC/s390x/LoongArch/WASM/AMX; recording **105** conflicting commits for selective follow-up).
   - Bumps `ggml` to `1.3.0` and `llama.cpp` to `1.2.0-dev`.

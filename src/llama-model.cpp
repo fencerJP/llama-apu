@@ -1326,34 +1326,38 @@ static llama_rope_section_order llama_rope_section_order_from_string(const std::
 }
 
 // Maps GGUF activation names to the FFN op type used by the graph builders.
-static const std::map<std::string, llm_ffn_op_type> LLM_FFN_OP_TYPES_FROM_STRING = {
-    { "gelu",              LLM_FFN_GEGLU_ERF },
-    { "gelu_python",       LLM_FFN_GEGLU_ERF },
-    { "gelu_pytorch_tanh", LLM_FFN_GEGLU     },
-    { "gelu_new",          LLM_FFN_GEGLU     },
-    { "gelu_fast",         LLM_FFN_GEGLU     },
-    { "gelu_accurate",     LLM_FFN_GEGLU     },
-    { "gelu_python_tanh",  LLM_FFN_GEGLU     },
-    { "geglu",             LLM_FFN_GEGLU     },
-    { "silu",              LLM_FFN_SWIGLU    },
-    { "swish",             LLM_FFN_SWIGLU    },
-    { "swiglu",            LLM_FFN_SWIGLU    },
-    { "relu",              LLM_FFN_RELU      },
-    { "reglu",             LLM_FFN_REGLU     },
+static const std::map<std::string, std::pair<llm_ffn_op_type, llm_ffn_op_type>> LLM_FFN_OP_TYPES_FROM_STRING = {
+    { "gelu",              { LLM_FFN_GEGLU_ERF, LLM_FFN_GELU_ERF } },
+    { "gelu_python",       { LLM_FFN_GEGLU_ERF, LLM_FFN_GELU_ERF } },
+    { "gelu_pytorch_tanh", { LLM_FFN_GEGLU,     LLM_FFN_GELU } },
+    { "gelu_new",          { LLM_FFN_GEGLU,     LLM_FFN_GELU } },
+    { "gelu_fast",         { LLM_FFN_GEGLU,     LLM_FFN_GELU } },
+    { "gelu_accurate",     { LLM_FFN_GEGLU,     LLM_FFN_GELU } },
+    { "gelu_python_tanh",  { LLM_FFN_GEGLU,     LLM_FFN_GELU } },
+    { "geglu",             { LLM_FFN_GEGLU,     LLM_FFN_GEGLU } },
+    { "silu",              { LLM_FFN_SWIGLU,    LLM_FFN_SILU } },
+    { "swish",             { LLM_FFN_SWIGLU,    LLM_FFN_SILU } },
+    { "swiglu",            { LLM_FFN_SWIGLU,    LLM_FFN_SWIGLU } },
+    { "relu",              { LLM_FFN_REGLU,     LLM_FFN_RELU } },
+    { "relu2",             { LLM_FFN_RELU_SQR,  LLM_FFN_RELU_SQR } },
+    { "reglu",             { LLM_FFN_REGLU,     LLM_FFN_REGLU } },
 };
 
 // transformers names, "gelu" is the exact (erf) variant
 static const std::map<std::string, ggml_unary_op> LLM_CLS_ACT_TYPES_FROM_STRING = {
     { "gelu", GGML_UNARY_OP_GELU_ERF },
+    { "relu", GGML_UNARY_OP_RELU     },
     { "silu", GGML_UNARY_OP_SILU     },
     { "tanh", GGML_UNARY_OP_TANH     },
 };
 
-llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op_type fallback) {
+llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op_type fallback, bool force_gated) {
     const auto it = LLM_FFN_OP_TYPES_FROM_STRING.find(name);
     if (it != LLM_FFN_OP_TYPES_FROM_STRING.end()) {
-        return it->second;
+        auto op = it->second;
+        return force_gated ? op.first : op.second;
     }
+    LLAMA_LOG_WARN("%s: unknown activation name '%s', falling back to default\n", __func__, name.c_str());
     return fallback;
 }
 
@@ -2044,9 +2048,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     // populate tensors_by_name
-    for (auto & [_, ctx_ptr] : ml.ctx_map) {
+    bool has_host_exps = false;
+    for (auto & [ctx_key, ctx_ptr] : ml.ctx_map) {
+        const bool is_host = ggml_backend_buft_is_host(ctx_key.buft);
         for (auto * cur = ggml_get_first_tensor(ctx_ptr.get()); cur != NULL; cur = ggml_get_next_tensor(ctx_ptr.get(), cur)) {
-            tensors_by_name.emplace_back(ggml_get_name(cur), cur);
+            const char * name = ggml_get_name(cur);
+            tensors_by_name.emplace_back(name, cur);
+            if (!has_host_exps && is_host && strstr(name, "exps.weight") != nullptr) {
+                has_host_exps = true;
+            }
         }
     }
 
@@ -2059,7 +2069,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     if (ml.use_mmap && !use_mlock && act_gpu_layers > 0) {
         size_t free, total;
         ggml_backend_dev_memory(cpu_dev, &free, &total);
-        prefetch = total == 0 || ml.n_bytes - ml.lazy.n_bytes() <= total;
+        prefetch = !has_host_exps && (total == 0 || ml.n_bytes - ml.lazy.n_bytes() <= total);
     }
     ml.init_mappings(prefetch, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());

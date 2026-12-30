@@ -238,6 +238,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--models-memory-margin N` | for router server, MiB of device memory to keep free per device, unload LRU models until a new one fits (default: 0, 0 = disabled)<br/>(env: LLAMA_ARG_MODELS_MEMORY_MARGIN) |
 | `--models-autoload, --no-models-autoload` | for router server, whether to automatically load models (default: enabled)<br/>(env: LLAMA_ARG_MODELS_AUTOLOAD) |
 | `--jinja, --no-jinja` | whether to use jinja template engine for chat (default: enabled)<br/>(env: LLAMA_ARG_JINJA) |
+| `--prompt-hints [on\|off]` | add tool-choice hints to chat prompts ('on' or 'off', default: 'on')<br/>(env: LLAMA_ARG_PROMPT_HINTS) |
 | `--reasoning-format FORMAT` | controls whether thought tags are allowed and/or extracted from the response, and in which format they're returned; one of:<br/>- none: leaves thoughts unparsed in `message.content`<br/>- deepseek: puts thoughts in `message.reasoning_content`<br/>- deepseek-legacy: keeps `<think>` tags in `message.content` while also populating `message.reasoning_content`<br/>(default: auto)<br/>(env: LLAMA_ARG_THINK) |
 | `-rea, --reasoning [on\|off\|auto]` | Use reasoning/thinking in the chat ('on', 'off', or 'auto', default: 'auto' (detect from template))<br/>(env: LLAMA_ARG_REASONING) |
 | `--reasoning-effort LEVEL` | reasoning effort level given to the chat template: 'default' to keep the template default,<br/>or a level such as 'minimal', 'low', 'medium', 'high', 'xhigh' or 'max' (default: default)<br/>(env: LLAMA_ARG_REASONING_EFFORT) |
@@ -526,7 +527,7 @@ Multiple prompts are also supported. In this case, the completion result will be
   - Strings, JSON objects, and sequences of tokens: `["string1", [12, 34, 56], { "prompt_string": "string", "multimodal_data": ["base64"]}]`
   - Mixed types: `[[12, 34, "string", 56, 78], [12, 34, 56], "string", { "prompt_string": "string" }]`
 
-Note for `multimodal_data` in JSON object prompts. This should be an array of strings, containing base64 encoded multimodal data such as images and audio. There must be an identical number of MTMD media markers in the string prompt element which act as placeholders for the data provided to this parameter. The multimodal data files will be substituted in order. The marker string (e.g. `<__media__>`) can be found by calling `mtmd_default_marker()` defined in [the MTMD C API](https://github.com/ggml-org/llama.cpp/blob/5fd160bbd9d70b94b5b11b0001fd7f477005e4a0/tools/mtmd/mtmd.h#L87). A client *must not* specify this field unless the server has the multimodal capability. Clients should check `/models` or `/v1/models` for the `multimodal` capability before a multimodal request.
+For multimodal prompts, set `multimodal_data` to an array of base64-encoded files in prompt order. Each file needs one media marker in `prompt_string`. Use the prompt returned by `/apply-template` on the same server, or get the marker from the `media_marker` field of `/props`. A client *must not* specify this field unless the server has the multimodal capability. Clients should check `/models` or `/v1/models` for the `multimodal` capability before a multimodal request.
 
 `temperature`: Adjust the randomness of the generated text. Default: `0.8`
 
@@ -779,6 +780,21 @@ This endpoint also supports multimodal embeddings. See the documentation for the
    2: Euclidean/L2
   >2: P-Norm
 ```
+
+`pool_groups`: Return one pooled embedding per group of ranges, instead of one per input. Each group is a list of `[start, end)` ranges. The ranges of a group can be disjoint, and can overlap other groups. Requires `--pooling mean`, `cls` or `last`, and exactly one text input. After the ranges are cut at every bound, a request can have at most 64 pieces. With `cls` or `last` pooling, the output of a group is its first or last token.
+
+`pool_unit`: Unit of the `pool_groups` ranges, `token` (default) or `byte`. With `token`, the positions are the ones returned by `/tokenize` with `add_special: true`. With `byte`, the positions are byte offsets in `content` (a string), and a range covers every token that it overlaps. If the tokenizer changes the text (for example, WordPiece removes accents), `byte` returns an error and `token` must be used.
+
+Example:
+
+```json
+{
+  "content": "Paris is the capital of France.",
+  "pool_groups": [[[1, 2]], [[4, 5], [6, 7]], [[1, 7]]]
+}
+```
+
+The response has the same shape as without `pool_groups`, with one row in `embedding` per group.
 
 ### POST `/reranking`: Rerank documents according to a given query
 
@@ -1470,6 +1486,8 @@ See [OpenAI Chat Completions API documentation](https://platform.openai.com/docs
 The `response_format` parameter supports both plain JSON output (e.g. `{"type": "json_object"}`) and schema-constrained JSON (e.g. `{"type": "json_object", "schema": {"type": "string", "minLength": 10, "maxLength": 100}}` or `{"type": "json_schema", "schema": {"properties": { "name": { "title": "Name",  "type": "string" }, "date": { "title": "Date",  "type": "string" }, "participants": { "items": {"type: "string" }, "title": "Participants",  "type": "string" } } } }`), similar to other OpenAI-inspired API providers. The OpenAI wrapper form `{"type": "json_schema", "json_schema": {"name": ..., "strict": ..., "schema": {...}}}` is also accepted.
 
 `chat_template_kwargs`: Allows sending additional parameters to the json templating system. For example: `{"enable_thinking": false}`
+
+`prompt_hints`: Boolean override for the `--prompt-hints` server default (on by default). When enabled, the server can append a hint to the last user message to improve response. Plain `auto` and `required` leave the prompt unchanged.
 
 `reasoning_effort`: If `none`, reasoning/thinking is disabled. Otherwise, the value is made available to the jinja template.
 

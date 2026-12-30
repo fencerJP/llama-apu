@@ -491,6 +491,54 @@ static void test_loops(testing & t) {
         "a2c2"
     );
 
+    test_template(t, "for over array with prev/nextitem",
+        "{% for i in items %}{% if loop.previtem is defined and i > loop.previtem %}>{% endif %}{{ i }}{% if loop.nextitem is defined and loop.nextitem > i %}>{% endif %}|{% endfor %}",
+        {{"items", json::array({1, 2, 3, 3})}},
+        "1>|>2>|>3|3|"
+    );
+
+    test_template(t, "for over array with changed",
+        "{% for i in items %}{% if loop.changed(i) %}{{ i }}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3, 3})}},
+        "123"
+    );
+
+    test_template(t, "for over array with changed (multiple calls)",
+        "{% for i in items %}{% if loop.changed(i) %}{{ i }}{% endif %}{% if loop.changed(2) %}{{ i }}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3, 3})}},
+        "113333"
+    );
+
+    test_template(t, "for over array with changed (nested)",
+        "{% for i in items %}{% if loop.changed(i) %}{{ i }}{% endif %}{% for i in items %}{% if loop.changed(i) %}{{ i }}{% endif %}{% endfor %}{% endfor %}",
+        {{"items", json::array({1, 2, 3, 3})}},
+        "112321233123123"
+    );
+
+    test_template(t, "for over array with changed (no args)",
+        "{% for i in items %}{% if loop.changed() %}{{ i }}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3})}},
+        "1"
+    );
+
+    test_template(t, "for over array with changed (multiple args)",
+        "{% for i in items %}{% if loop.changed(loop.previtem|string, i) %}{{ i }}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3, 3, 3})}},
+        "1233"
+    );
+
+    test_template(t, "for over array with changed (mixed args)",
+        "{% for i in items %}{% if loop.changed() %}{{ i }}{% endif %}{% if loop.changed(i) %}{{ i }}{% endif %}{% endfor %}",
+        {{"items", json::array({1, 2, 3, 3})}},
+        "11223333"
+    );
+
+    test_template(t, "for over array with changed outside scope",
+        "{% set ns = namespace() %}{% for i in items %}{% if not loop.changed(i) %}{% set ns.l = loop %}{% endif %}{% endfor %}{{ ns.l.changed(3) }}{{ ns.l.changed(4) }}{{ ns.l.changed(4) }}",
+        {{"items", json::array({1, 2, 3, 3})}},
+        "FalseTrueFalse"
+    );
+
     test_template(t, "for over dict items",
         "{% for k, v in data.items() %}{{ k }}={{ v }} {% endfor %}",
         {{"data", {{"x", 1}, {"y", 2}}}},
@@ -998,10 +1046,22 @@ static void test_filters(testing & t) {
         "Hello world"
     );
 
+    test_template(t, "capitalize across concatenated string parts",
+        "{{ ('heL' ~ 'lo Wo' ~ 'rld')|capitalize }}|{{ ('' ~ 'hELLO')|capitalize }}|{{ ('a' ~ 'b' ~ 'c').capitalize() }}",
+        json::object(),
+        "Hello world|Hello|Abc"
+    );
+
     test_template(t, "title",
         "{{ 'hello world'|title }}",
         json::object(),
         "Hello World"
+    );
+
+    test_template(t, "title across concatenated string parts",
+        "{{ ('hel' ~ 'lo wo' ~ 'rld')|title }}|{{ ('hello ' ~ 'world')|title }}|{{ ('a' ~ 'b' ~ 'c').title() }}",
+        json::object(),
+        "Hello World|Hello World|Abc"
     );
 
     test_template(t, "trim",
@@ -1086,6 +1146,36 @@ static void test_filters(testing & t) {
         "bXnXnX"
     );
 
+    test_template(t, "replace with count",
+        "{{ 'banana'|replace('a', 'X', 2) }}",
+        json::object(),
+        "bXnXna"
+    );
+
+    test_template(t, "replace count larger than matches",
+        "{{ 'banana'|replace('a', 'X', 10) }}",
+        json::object(),
+        "bXnXnX"
+    );
+
+    test_template(t, "replace with count does not rescan the replacement",
+        "{{ 'aaa'|replace('a', 'aa', 2) }}",
+        json::object(),
+        "aaaaa"
+    );
+
+    test_template(t, "replace with count and empty old",
+        "{{ 'abc'|replace('', '-', 2) }}",
+        json::object(),
+        "-a-bc"
+    );
+
+    test_template(t, "replace count larger than length with empty old",
+        "{{ 'abc'|replace('', '-', 10) }}",
+        json::object(),
+        "-a-b-c-"
+    );
+
     test_template(t, "length (count alias) list",
         "{{ items|count }}",
         {{"items", json::array({1, 2, 3})}},
@@ -1116,6 +1206,12 @@ static void test_filters(testing & t) {
         "3,1,2"
     );
 
+    test_template(t, "unique case insensitive default",
+        "{{ items|unique|join(',') }}",
+        {{"items", json::array({"a", "A", "b", "B", "a"})}},
+        "a,b"
+    );
+
     test_template(t, "unique case sensitive",
         "{{ items|unique(case_sensitive=true)|join(',') }}",
         {{"items", json::array({"a", "A", "b", "B", "a"})}},
@@ -1136,6 +1232,16 @@ static void test_filters(testing & t) {
             json({{"id", "x"}, {"v", 3}}),
         })}},
         "12"
+    );
+
+    test_template(t, "unique with attribute case insensitive",
+        "{{ items|unique(attribute='id')|join(attribute='v') }}",
+        {{"items", json::array({
+            json({{"id", "x"}, {"v", 1}}),
+            json({{"id", "X"}, {"v", 2}}),
+            json({{"id", "y"}, {"v", 3}}),
+        })}},
+        "13"
     );
 
     test_template(t, "unique with attribute case sensitive",
@@ -1178,6 +1284,36 @@ static void test_filters(testing & t) {
         "321"
     );
 
+    test_template(t, "sort case insensitive default",
+        "{{ items|sort|join(',') }}",
+        {{"items", json::array({"b", "A", "a", "B"})}},
+        "A,a,b,B"
+    );
+
+    test_template(t, "sort case insensitive preserves order on tie",
+        "{{ items|sort|join(',') }}",
+        {{"items", json::array({"a", "A"})}},
+        "a,A"
+    );
+
+    test_template(t, "sort case insensitive reverse",
+        "{{ items|sort(reverse=true)|join(',') }}",
+        {{"items", json::array({"a", "A", "b", "B"})}},
+        "b,B,a,A"
+    );
+
+    test_template(t, "sort case sensitive",
+        "{{ items|sort(case_sensitive=true)|join(',') }}",
+        {{"items", json::array({"b", "A", "a", "B"})}},
+        "A,B,a,b"
+    );
+
+    test_template(t, "sort case sensitive positional",
+        "{{ items|sort(false, true)|join(',') }}",
+        {{"items", json::array({"b", "A", "a", "B"})}},
+        "A,B,a,b"
+    );
+
     test_template(t, "sort with attribute",
         "{{ items|sort(attribute='name')|join(attribute='age') }}",
         {{"items", json::array({
@@ -1218,6 +1354,12 @@ static void test_filters(testing & t) {
         "{{ items|join }}",
         {{"items", json::array({"x", "y", "z"})}},
         "xyz"
+    );
+
+    test_template(t, "join items of all types",
+        "{{ ['a', 1, 1.5, true, false, none, [1, 'x'], (1, 'x'), {'k': 1}, missing, 'b']|join(' | ') }}",
+        json::object(),
+        "a | 1 | 1.5 | True | False | None | [1, 'x'] | (1, 'x') | {'k': 1} |  | b"
     );
 
     test_template(t, "abs",
@@ -1316,6 +1458,43 @@ static void test_filters(testing & t) {
         "{{ '3.14'|float }}",
         json::object(),
         "3.14"
+    );
+
+    test_template(t, "float from string with trailing garbage",
+        "{{ '1.5abc'|float }} {{ '12abc'|float(9.5) }} {{ '1 2'|float(9.5) }} {{ '1.5e'|float(9.5) }}",
+        json::object(),
+        "0.0 9.5 9.5 9.5"
+    );
+
+    test_template(t, "float from string with surrounding whitespace",
+        "{{ ' 1.5 '|float }} {{ '\t1.5\n'|float }} {{ '\u00A01.5'|float }} {{ '1.5\u00A0'|float }}",
+        json::object(),
+        "1.5 1.5 1.5 1.5"
+    );
+
+    test_template(t, "float from hex float string",
+        "{{ '0x1p3'|float(9.5) }} {{ '0x10'|float(9.5) }} {{ '0x1.8p3'|float(9.5) }}",
+        json::object(),
+        "9.5 9.5 9.5"
+    );
+
+    test_template(t, "float from string out of range",
+        "{{ '1e400'|float }} {{ '-1e400'|float }} {{ '1e-400'|float(9.5) }} {{ '-1e-400'|float(9.5) }}",
+        json::object(),
+        "inf -inf 0.0 -0.0"
+    );
+
+    test_template(t, "float from inf and nan string",
+        "{{ 'inf'|float }} {{ '-Infinity'|float }} {{ 'nan'|float }} "
+        "{{ 'nan(1)'|float(9.5) }} {{ 'infinityx'|float(9.5) }}",
+        json::object(),
+        "inf -inf nan 9.5 9.5"
+    );
+
+    test_template(t, "float from invalid string with non-float default",
+        "{{ 'abc'|float('x') }} {{ 'abc'|float(default='y') }} {{ 'abc'|float(9) }}",
+        json::object(),
+        "x y 9"
     );
 
     test_template(t, "default with value",
@@ -2247,6 +2426,12 @@ static void test_string_methods(testing & t) {
         "Hello world"
     );
 
+    test_template(t, "string.isalnum()",
+        "{% for s in items %}{{ 'y' if s.isalnum() else 'n' }}{% endfor %}",
+        {{"items", json::array({"abc123", "Z", "0", "a_b", "a b", "a.b", "-", ""})}},
+        "yyynnnnn"
+    );
+
     test_template(t, "string.startswith() true",
         "{% if s.startswith('hel') %}yes{% endif %}",
         {{"s", "hello"}},
@@ -2417,6 +2602,15 @@ static void test_array_methods(testing & t) {
             {{"name", "c"}, {"value", 5}}
         })}},
         "b c "
+    );
+
+    test_template(t, "array|selectattr with dotted attribute",
+        "{% for tool in tools|selectattr('function.name', 'equalto', 'b') %}{{ tool.id }} {% endfor %}",
+        {{"tools", json::array({
+            json({{"id", 1}, {"function", {{"name", "a"}}}}),
+            json({{"id", 2}, {"function", {{"name", "b"}}}}),
+        })}},
+        "2 "
     );
 
     test_template(t, "array|selectattr numeric-like with operator",
@@ -2595,6 +2789,62 @@ static void test_array_methods(testing & t) {
         "1 2 3 "
     );
 
+    test_template(t, "array|map with dotted attribute",
+        "{{ tools|map(attribute='function.name')|join(',') }}",
+        {{"tools", json::array({
+            json({{"function", {{"name", "a"}}}}),
+            json({{"function", {{"name", "b"}}}}),
+        })}},
+        "a,b"
+    );
+
+    test_template(t, "array|map with dotted attribute default",
+        "{{ tools|map(attribute='function.name', default='x')|join(',') }}",
+        {{"tools", json::array({
+            json({{"function", {{"name", "a"}}}}),
+            json({{"function", {{"id", 1}}}}),
+            json({{"id", 1}}),
+        })}},
+        "a,x,x"
+    );
+
+    test_template(t, "array|map with dotted attribute, path continues in the default",
+        "{{ tools|map(attribute='function.name', default={'name': 'x'})|join(',') }}",
+        {{"tools", json::array({
+            json({{"function", {{"name", "a"}}}}),
+            json({{"id", 1}}),
+        })}},
+        "a,x"
+    );
+
+    test_template(t, "array|map with dotted attribute and index",
+        "{{ arr|map(attribute='1.name')|join(',') }}",
+        {{"arr", json::array({
+            json::array({1, {{"name", "a"}}}),
+            json::array({2, {{"name", "b"}}}),
+        })}},
+        "a,b"
+    );
+
+    test_template(t, "array|sort with dotted attribute",
+        "{{ tools|sort(attribute='function.name')|map(attribute='id')|join(',') }}",
+        {{"tools", json::array({
+            json({{"id", 1}, {"function", {{"name", "b"}}}}),
+            json({{"id", 2}, {"function", {{"name", "a"}}}}),
+        })}},
+        "2,1"
+    );
+
+    test_template(t, "array|unique with dotted attribute",
+        "{{ tools|unique(attribute='function.name')|map(attribute='id')|join(',') }}",
+        {{"tools", json::array({
+            json({{"id", 1}, {"function", {{"name", "a"}}}}),
+            json({{"id", 2}, {"function", {{"name", "b"}}}}),
+            json({{"id", 3}, {"function", {{"name", "a"}}}}),
+        })}},
+        "1,2"
+    );
+
     test_template(t, "array|map with attribute default",
         "{% for v in arr|map(attribute='age', default=3) %}{{ v }} {% endfor %}",
         {{"arr", json::array({
@@ -2685,6 +2935,48 @@ static void test_array_methods(testing & t) {
             json({{"x", 1}}),
         })}},
         "{\"x\": 2}"
+    );
+
+    test_template(t, "array|min case insensitive default",
+        "{{ ['B', 'a']|min }}",
+        json::object(),
+        "a"
+    );
+
+    test_template(t, "array|min case sensitive",
+        "{{ ['B', 'a']|min(case_sensitive=true) }}",
+        json::object(),
+        "B"
+    );
+
+    test_template(t, "array|min attribute case insensitive",
+        "{{ items|min(attribute='k')|tojson }}",
+        {{"items", json::array({
+            json({{"k", "B"}}),
+            json({{"k", "a"}}),
+        })}},
+        "{\"k\": \"a\"}"
+    );
+
+    test_template(t, "array|max case insensitive default",
+        "{{ ['B', 'a']|max }}",
+        json::object(),
+        "B"
+    );
+
+    test_template(t, "array|max case sensitive",
+        "{{ ['B', 'a']|max(case_sensitive=true) }}",
+        json::object(),
+        "a"
+    );
+
+    test_template(t, "array|max attribute case insensitive",
+        "{{ items|max(attribute='k')|tojson }}",
+        {{"items", json::array({
+            json({{"k", "B"}}),
+            json({{"k", "a"}}),
+        })}},
+        "{\"k\": \"B\"}"
     );
 
     test_template(t, "array|map with filter int materialized",
@@ -2943,10 +3235,34 @@ static void test_object_methods(testing & t) {
         "b=1 c=2 a=3 "
     );
 
+    test_template(t, "dictsort case insensitive default",
+        "{% for k, v in obj|dictsort %}{{ k }}={{ v }} {% endfor %}",
+        {{"obj", {{"b", 2}, {"A", 1}, {"a", 3}, {"B", 4}}}},
+        "A=1 a=3 b=2 B=4 "
+    );
+
+    test_template(t, "dictsort case insensitive reverse",
+        "{% for k, v in obj|dictsort(reverse=true) %}{{ k }}={{ v }} {% endfor %}",
+        {{"obj", {{"b", 2}, {"A", 1}, {"a", 3}, {"B", 4}}}},
+        "b=2 B=4 A=1 a=3 "
+    );
+
+    test_template(t, "dictsort by value case insensitive",
+        "{% for k, v in obj|dictsort(by='value') %}{{ k }}={{ v }} {% endfor %}",
+        {{"obj", {{"x", "b"}, {"y", "A"}, {"z", "a"}}}},
+        "y=A z=a x=b "
+    );
+
     test_template(t, "dictsort case sensitive",
         "{% for k, v in obj|dictsort(case_sensitive=true) %}{{ k }}={{ v }} {% endfor %}",
         {{"obj", {{"a", 1}, {"A", 1}, {"b", 2}, {"B", 2}, {"c", 3}}}},
         "A=1 B=2 a=1 b=2 c=3 "
+    );
+
+    test_template(t, "dictsort non-string keys",
+        "{% for k, v in {10: true, 2: true}|dictsort %}{{ k }}={{ v }} {% endfor %}",
+        json::object(),
+        "2=True 10=True "
     );
 
     test_template(t, "object|tojson",
