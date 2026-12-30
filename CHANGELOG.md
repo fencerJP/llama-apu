@@ -9,27 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [0.14.0] - 2026-12-30
+
+**Full-Duplex MiniCPM-o 5.5 Omni Stack (Audio / Vision / TTS / Token2Wav / WebSocket Server), Loyal Puli T1 (`GGML_TYPE_PULI_T1 = 109`), System RAM Engram Placement & Upstream Sync (`b12531` → `b13810`).**
+
 ### Added
+- **Full-Duplex MiniCPM-o 5.5 Omni Stack (`tc-mb/llama.cpp-omni`)**:
+  - Ported `tools/omni/` (`libomni.so`, `omni_fc_protocol`, `llama-omni-cli`, `audition.cpp`, `vision.cpp`, `tts-condition-graph.cpp`, `token2wav/` causal HiFT vocoder, `voxcpm2/`, and unit tests) wired via `tools/CMakeLists.txt`.
+  - Ported standalone full-duplex servers in `tools/server/`: `llama-omni-server` (`server-omni.cpp`, `session.*`, `protocol.*`, `ws_handler.*` with embedded `default_ref_audio.wav` via `scripts/xxd.cmake`) and `llama-tts-server` (`server-voxcpm2.cpp`).
+  - Ported core runtime hooks required for full-duplex omni execution (zero runtime shims in `omni.cpp`):
+    - `partial_load` (`include/llama.h`, `src/llama-model-loader.{h,cpp}`, `src/llama-model.cpp`, `src/llama.cpp`) for loading TTS GGUFs containing sibling tensors (`emb_code`, `head_code`, `projector_*`).
+    - `llama_memory_set_mrope_shift`, `llama_memory_update`, `llama_memory_recr_tail_set_pos` (`include/llama.h`, `src/llama-memory.h`, `src/llama-memory-recurrent.{h,cpp}`, `src/llama-memory-hybrid.{h,cpp}`, `src/llama-kv-cache.{h,cpp}`, `src/llama-context.cpp`).
+    - `llama_kv_cache::collect_seq_thw`, `llama_kv_cache::realign_seq_canvas_keys`, and `llama_kv_cells::pos_replace` for O5 full-duplex canvas KV surgery.
+    - `llama_sampler_get_rng` / `common_sampler_get_rng` (`include/llama.h`, `src/llama-sampler.cpp`, `common/sampling.{h,cpp}`).
+    - `llama_map_file_readonly` and `llama_init_for_external_head` (`src/llama-ext.h`, `src/llama-mmap.cpp`, `src/llama-context.cpp`), plus omni & VoxCPM2 fields in `common/common.h`.
+  - Added opt-in bit-identical `conv_transpose_1d_ranged_kernel` HIP/CUDA extension (`ggml_backend_cuda_set_conv_transpose_1d_ranged`) in `ggml/src/ggml-cuda/{common.cuh,conv-transpose-1d.cu,ggml-cuda.cu}` for fast causal HiFT iSTFT overlap-add.
+  - Verified **PR #30510 / #30508** MiniCPM-V 4.7 / MiniCPM-o 5.5 image marker M-RoPE positions (`test_decoder_pos_minicpmv4_7`: 362/362 assertions passing).
+  - Verified **end-to-end 5-module MiniCPM-o 5.5** (`LLM + Vision + Audio + TTS + Token2Wav`) on `gfx1150` (`MiniCPM-o-5_5-Q4_K_M.gguf` pack): generated 1.88 s of 24 kHz speech at **RTF 0.37–0.46** (2.17×–2.70× faster than real-time).
 - **Loyal Puli T1 Ternary Format (`GGML_TYPE_PULI_T1`)**:
   - Integrated Puli T1 support from `aliuider/llama.cpp` (`puli-ternary` branch: commits `80478e0`, `880187d`, `1737ee5`; skipped `acc8bc0` because `common/jinja/value.cpp` already implements `sameas` and `unique`).
   - Added `GGML_TYPE_PULI_T1 = 109` and bumped `GGML_TYPE_COUNT = 110` in `ggml/include/ggml.h` and `gguf-py/gguf/constants.py` (avoiding collision with `GGML_TYPE_F8_E4M3 = 43` and `ROCmFPX = 100..108`).
   - Added 29-byte/128-weight `block_puli_t1` layout, CPU reference dequantization (`dequantize_row_puli_t1`) and `vec_dot` (`ggml_vec_dot_puli_t1_q8_0`).
   - Added HIP/CUDA backend support (`ggml/src/ggml-cuda/puli_t1.cuh`, `dequantize.cuh`, `convert.cu`, `vecdotq.cuh`, `fwht.{cu,cuh}`, `mmq.{cu,cuh}`, `mmvq.cu`, `fusion.cu`, `ggml-cuda.cu`) adapted with `ggml_cuda_dp4a`, 12-arg `quantize_row_q8_1_cuda`, and `ggml_cuda_mmq_get_J_best` / `GGML_PREC_Q8`.
   - Added `LLM_TENSOR_PULI_HADAMARD` (`"puli.hadamard"`) and Muse Glimmer Puli graph/aux tensor integration (`src/models/muse-glimmer.cpp`), `conversion/puli-to-gguf.py`, `docs/puli.md`, and 27 odd-shape `MUL_MAT_PULI_T1` tests in `tests/test-backend-ops.cpp`.
-
----
-
-## [0.14.0] - 2026-12-30
-
-**MiniCPM-o 5.5 Omni Stack (Audio / TTS / Token2Wav), System RAM Engram Placement & Upstream Sync (`b12531` → `b13810`).**
-
-### Added
-- **MiniCPM-o 5.5 Omni Stack (Audio / TTS / Token2Wav / Full-Duplex) from `tc-mb/llama.cpp-omni`**:
-  - Ported `tools/omni/` (`libomni.so`, `omni_fc_protocol`, `llama-omni-cli`, `audition.cpp`, `vision.cpp`, `tts-condition-graph.cpp`, `token2wav/` with `causal-vocoder.cpp`, `voxcpm2/`, and unit tests) wired via `tools/CMakeLists.txt`.
-  - Added opt-in bit-identical `conv_transpose_1d_ranged_kernel` HIP/CUDA extension (`ggml_backend_cuda_set_conv_transpose_1d_ranged`) in `ggml/src/ggml-cuda/{common.cuh,conv-transpose-1d.cu,ggml-cuda.cu}` for fast causal HiFT iSTFT overlap-add.
-  - Added `llama_map_file_readonly` and `llama_init_for_external_head` in `src/llama-ext.h`, `src/llama-mmap.cpp`, and `src/llama-context.cpp`, plus omni options in `common/common.h`.
-  - Added compatibility shims in `tools/omni/{omni.cpp,vision.cpp,token2wav/token2wav-impl.cpp,token2wav/causal-vocoder.cpp,test/test_tts_head.cpp}` for `llama-apu` (`b13810+`) removed deprecated `llama.h` aliases and fork-specific extensions (`moe_slot_bank`/`partial_load`/CUDA vision preproc).
-  - Verified **PR #30510 / #30508** MiniCPM-V 4.7 / MiniCPM-o 5.5 image marker M-RoPE positions are already present in `master` (`test_decoder_pos_minicpmv4_7`: 362/362 assertions passing).
 
 ### Changed
 - **Upstream `ggml-org/llama.cpp` Sync (`3e09b6332` / `b13537` -> `2bbde6cd1` / `b13810`, targeting `x86_64` CPU + `ROCm`/`HIP` `gfx1150`)**:

@@ -31,7 +31,6 @@
 #include "src/llama-memory-hybrid.h"
 
 // Compat shims for llama-apu (b13810+) where deprecated llama.h aliases were removed
-// and llama.cpp-omni-specific KV/memory extensions are not present.
 #define llama_n_embd llama_model_n_embd
 #define llama_free_model llama_model_free
 #define llama_load_model_from_file llama_model_load_from_file
@@ -39,14 +38,6 @@
 
 static inline uint32_t llama_n_pos_per_embd(const struct llama_model * model) {
     return llama_model_rope_type(model) == LLAMA_ROPE_TYPE_MROPE ? 4 : 1;
-}
-static inline void llama_memory_set_mrope_shift(llama_memory_t, bool) {}
-static inline void llama_memory_recr_tail_set_pos(llama_memory_t, llama_seq_id, llama_pos) {}
-static inline bool llama_memory_update(llama_context *) { return false; }
-static inline void * common_sampler_get_rng(struct common_sampler * smpl) {
-    static thread_local std::mt19937 rng;
-    rng.seed(smpl ? common_sampler_get_seed(smpl) : 0);
-    return &rng;
 }
 #include "src/llama-memory-hybrid-iswa.h"
 #include "src/llama-kv-cache.h"
@@ -5273,9 +5264,8 @@ static bool canvas_sync_feeds_from_cells(struct omni_context * ctx_omni) {
     if (!kv) return false;
 
     std::vector<llama_pos> cell_t, cell_h, cell_w;
-    if (true) {
-        (void) kv;
-        print_with_timestamp("[SW] canvas sync: collect_seq_thw not available in llama-apu\n");
+    if (!kv->collect_seq_thw(0, cell_t, cell_h, cell_w)) {
+        print_with_timestamp("[SW] canvas sync: collect_seq_thw failed\n");
         return false;
     }
     const int n = (int) cell_t.size();
@@ -5380,9 +5370,8 @@ static bool canvas_reemit_tail(struct omni_context * ctx_omni) {
         std::vector<llama_pos> nt(new_t.begin() + first, new_t.end());
         std::vector<llama_pos> nh(new_h.begin() + first, new_h.end());
         std::vector<llama_pos> nw(new_w.begin() + first, new_w.end());
-        if (true) {
-            (void) kv;
-            print_with_timestamp("[SW] canvas_reemit_tail: key realign not available in llama-apu\n");
+        if (!kv->realign_seq_canvas_keys(0, head_len + first, ot, oh, ow, nt, nh, nw, nullptr)) {
+            print_with_timestamp("[SW] canvas_reemit_tail: key realign failed\n");
             return false;
         }
     }
@@ -6183,7 +6172,7 @@ static struct llama_model * llama_init_tts(common_params * params, std::string m
     llama_numa_init(params->numa);
     
     llama_model_params model_params = common_model_params_to_llama(*params);
-    // NOTE: llama-apu does not carry llama.cpp-omni's partial_load / moe_slot_bank params.
+    model_params.partial_load = true;  // TTS GGUF contains extra tensors (emb_code, head_code, projector_*) beyond standard llama
 
     if (n_gpu_layers_override >= 0) {
         model_params.n_gpu_layers = n_gpu_layers_override;

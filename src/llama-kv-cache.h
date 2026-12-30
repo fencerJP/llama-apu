@@ -135,6 +135,9 @@ public:
 
     bool get_can_shift() const override;
 
+    void set_mrope_shift(bool enable) override { mrope_shift = enable; }
+    bool get_mrope_shift() const override { return mrope_shift; }
+
     void clear(bool data) override;
 
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
@@ -277,7 +280,26 @@ public:
     // collect cell indices in [0, n_kv) for seq_id with position in [p0, p1)
     void get_cells_in_pos_range(llama_seq_id seq_id, llama_pos p0, llama_pos p1, uint32_t n_kv, std::vector<uint32_t> & res) const;
 
+    // O5 full-duplex canvas KV surgery helpers
+    bool collect_seq_thw(
+            llama_seq_id             seq_id,
+            std::vector<llama_pos> & out_t,
+            std::vector<llama_pos> & out_h,
+            std::vector<llama_pos> & out_w) const;
+
+    bool realign_seq_canvas_keys(
+            llama_seq_id                   seq_id,
+            int32_t                        start,
+            const std::vector<llama_pos> & old_t,
+            const std::vector<llama_pos> & old_h,
+            const std::vector<llama_pos> & old_w,
+            const std::vector<llama_pos> & new_t,
+            const std::vector<llama_pos> & new_h,
+            const std::vector<llama_pos> & new_w,
+            const std::vector<int32_t>   * ils);
+
 private:
+    bool mrope_shift = false;
     const llama_model & model;
     const llama_hparams & hparams;
 

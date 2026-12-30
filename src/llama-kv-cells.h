@@ -594,6 +594,16 @@ public:
         return false;
     }
 
+    // replace pos[i] without marking shift (used by O5 canvas key realignment)
+    void pos_replace(uint32_t i, llama_pos p) {
+        assert(i < pos.size());
+        assert(pos[i] != -1);
+
+        seq_pos_rm(i);
+        pos[i] = p;
+        seq_pos_add(i);
+    }
+
     // pos[i] = pos[i] / d
     // sets "has_shift" to true
     // note: call only if the cell is not empty

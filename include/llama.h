@@ -376,6 +376,7 @@ extern "C" {
         bool use_extra_bufts; // use extra buffer types (used for weight repacking)
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
+        bool partial_load;    // allow loading with fewer tensors than in the GGUF (e.g. TTS model with extra tensors)
         bool load_mtp;        // whether to load MTP layers
     };
 
@@ -861,6 +862,18 @@ extern "C" {
 
     // Check if the memory supports shifting
     LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
+
+    // Trigger a memory update (returns true if any keys were shifted)
+    LLAMA_API bool llama_memory_update(struct llama_context * ctx);
+
+    // Move the recurrent-state tail position of a sequence (full-duplex sliding window)
+    LLAMA_API void llama_memory_recr_tail_set_pos(
+            llama_memory_t mem,
+              llama_seq_id seq_id,
+                 llama_pos pos);
+
+    // Allow M-RoPE / IMROPE KV cache shifting (full-duplex sliding window)
+    LLAMA_API void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable);
 
     //
     // State / sessions
@@ -1676,6 +1689,9 @@ extern "C" {
 
     // Returns the seed used by the sampler if applicable, LLAMA_DEFAULT_SEED otherwise
     LLAMA_API uint32_t llama_sampler_get_seed(const struct llama_sampler * smpl);
+
+    // Returns pointer to the sampler's internal std::mt19937 RNG if applicable, nullptr otherwise
+    LLAMA_API void * llama_sampler_get_rng(const struct llama_sampler * smpl);
 
     /// @details Sample and accept a token from the idx-th output of the last evaluation
     // For multiple outputs from one sampler, call this function in output order without gaps.

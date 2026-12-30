@@ -561,7 +561,8 @@ llama_model_loader::llama_model_loader(
         bool no_alloc,
         bool load_mtp,
         const llama_model_kv_override * param_overrides_p,
-        const llama_model_tensor_buft_override * param_tensor_buft_overrides_p)
+        const llama_model_tensor_buft_override * param_tensor_buft_overrides_p,
+        bool partial_load)
         : metadata(meta), set_tensor_data(set_tensor_data), set_tensor_data_ud(set_tensor_data_ud) {
     int trace = 0;
     if (getenv("LLAMA_TRACE")) {
@@ -941,6 +942,7 @@ llama_model_loader::llama_model_loader(
     }
 
     this->check_tensors = check_tensors;
+    this->partial_load = partial_load;
     this->no_alloc = no_alloc;
     this->load_mtp = load_mtp;
 }
