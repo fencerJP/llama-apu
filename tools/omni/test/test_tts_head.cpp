@@ -69,7 +69,7 @@ static bool check_half_head(int rows, bool hidden_major) {
 
 static void check_causal_hidden(const char * path) {
     auto mp = llama_model_default_params();
-    // NOTE: llama-apu does not carry llama.cpp-omni's partial_load param.
+    mp.partial_load = true;
     mp.n_gpu_layers = 99;
     using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
     using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;

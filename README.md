@@ -68,8 +68,9 @@ flowchart TD
 
 ## 🚀 Key Features
 
-### 1. MiniCPM-o 5.5 Omni Stack, System RAM Engram & Upstream Sync (`v0.14.0`)
-- **MiniCPM-o 5.5 Omni (Audio / TTS / Token2Wav / Full-Duplex):** Ports `tools/omni/` (`libomni.so`, `omni_fc_protocol`, `llama-omni-cli`, `audition.cpp`, `vision.cpp`, `token2wav/` causal HiFT vocoder, `voxcpm2/`) plus the opt-in bit-identical `conv_transpose_1d_ranged_kernel` HIP/CUDA extension (`ggml_backend_cuda_set_conv_transpose_1d_ranged`). Verified `test_decoder_pos_minicpmv4_7` (PR #30510 / #30508 marker positions, 362/362 assertions PASS).
+### 1. Full-Duplex MiniCPM-o 5.5 Omni, Loyal Puli T1, System RAM Engram & Upstream Sync (`v0.14.0`)
+- **Full-Duplex MiniCPM-o 5.5 Omni Stack (Audio / Vision / TTS / Token2Wav / WebSocket Server):** Ships `libomni.so`, `llama-omni-cli`, standalone full-duplex `llama-omni-server`, and `llama-tts-server` (`voxcpm2/`), backed by real core hooks (`partial_load`, `mrope_shift`, `seq_recr_tail_set_pos`, `collect_seq_thw`, `realign_seq_canvas_keys`, `llama_sampler_get_rng`) and the opt-in bit-identical `conv_transpose_1d_ranged_kernel` HIP/CUDA extension. End-to-end verified on `gfx1150` with the 5-module `MiniCPM-o-5_5-Q4_K_M` pack (Token2Wav **RTF 0.37–0.46**, 2.17×–2.70× real-time). Verified `test_decoder_pos_minicpmv4_7` (PR #30510 / #30508 marker positions, 362/362 assertions PASS).
+- **Loyal Puli T1 Ternary Format (`GGML_TYPE_PULI_T1 = 109`):** Adds 29-byte/128-weight ternary quantization, CPU reference dequant/`vec_dot`, HIP/CUDA SoA repack + FWHT/MMQ/MMVQ kernels, `conversion/puli-to-gguf.py`, and 27 odd-shape `MUL_MAT_PULI_T1` tests.
 - **Zero-VRAM Engram Offload:** Automatically places Engram tensors (`per_layer_token_embd` and `blk.*.engram_*`) into host System RAM (`CPU` / `CPU_Mapped`, excluding `ROCm_Host`) instead of GPU VRAM, while honoring explicit `-ot` (`tensor_buft_overrides`) overrides and excluding `engram_bytes` from VRAM estimates (`common/optimize.{h,cpp}`).
 - **Upstream Sync (`b12531` → `b13810`, `ggml 1.3.0`, `llama.cpp 1.2.0-dev`):** Integrates applicable `x86_64` CPU and `ROCm`/`HIP` (`gfx1150`) improvements (including `8fac5f182` inactive `MUL_MAT_ID` skip, `argsort.cu` wide rows, `cumsum.cu` non-CUB long-row split, trimmed `fattn` instantiations, `qwen4`/`qwen4exp`/`minicpmo5.5` text+vision).
 

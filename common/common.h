@@ -667,6 +667,7 @@ struct common_params {
     std::string apm_model;
     std::string vpm_model;
     std::string tts_model;
+    std::string tts_bin_dir;
     std::string projector_model;
     int32_t     tts_n_ctx = 0;
     std::string vpm_preprocess = "cpu";
@@ -677,6 +678,9 @@ struct common_params {
     int32_t     moe_slot_bank = 0;
     int32_t     moe_decode_window = 0;
     int32_t     moe_prefill_resident = 0;
+    std::string voxcpm2_base_lm;
+    std::string voxcpm2_acoustic;
+    int32_t     voxcpm2_n_gpu_layers = 99;
     bool mmproj_use_gpu = true;                 // use GPU for multimodal model
     ggml_backend_dev_t mmproj_device = nullptr; // GPU device to use for multimodal model
     bool no_mmproj = false;                     // explicitly disable multimodal model

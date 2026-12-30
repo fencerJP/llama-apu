@@ -4346,6 +4346,25 @@ uint32_t llama_sampler_get_seed(const struct llama_sampler * smpl) {
     return LLAMA_DEFAULT_SEED;
 }
 
+void * llama_sampler_get_rng(const struct llama_sampler * smpl) {
+    if (!smpl) {
+        return nullptr;
+    }
+    if (smpl->iface == &llama_sampler_dist_i) {
+        return &((llama_sampler_dist *) smpl->ctx)->rng;
+    }
+    if (smpl->iface == &llama_sampler_chain_i) {
+        const auto * ctx = (const llama_sampler_chain *) smpl->ctx;
+        for (auto it = ctx->samplers.rbegin(); it != ctx->samplers.rend(); ++it) {
+            void * rng = llama_sampler_get_rng(it->ptr);
+            if (rng != nullptr) {
+                return rng;
+            }
+        }
+    }
+    return nullptr;
+}
+
 // perf
 
 struct llama_perf_sampler_data llama_perf_sampler(const struct llama_sampler * chain) {

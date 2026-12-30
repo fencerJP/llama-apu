@@ -2038,8 +2038,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         post_arch_tensors(ml);
     }
 
-    // llama-apu: partial tensor-set completion when MTP layers are loaded separately
-    ml.done_getting_tensors(hparams.n_layer_nextn > 0 && !ml.load_mtp);
+    // llama-apu: partial tensor-set completion when MTP layers are loaded separately or partial_load is set
+    ml.done_getting_tensors(ml.partial_load || (hparams.n_layer_nextn > 0 && !ml.load_mtp));
 
     if (per_layer_tok_embd && ml.lazy.has(per_layer_tok_embd)) {
         LLAMA_LOG_INFO("%s: enabling prefetch for '%s'\n", __func__, per_layer_tok_embd->name);
@@ -3828,6 +3828,7 @@ llama_model_params llama_model_default_params() {
         /*.use_extra_bufts             =*/ true,
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
+        /*.partial_load                =*/ false,
         /*.load_mtp                    =*/ false,
     };
 

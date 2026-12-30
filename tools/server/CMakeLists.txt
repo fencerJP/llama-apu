@@ -77,3 +77,61 @@ install(TARGETS ${TARGET} RUNTIME)
 
 target_link_libraries(${TARGET} PRIVATE llama-server-impl)
 target_compile_features(${TARGET} PRIVATE cxx_std_17)
+
+# llama-omni-server executable (standalone full-duplex omni HTTP + WebSocket API)
+
+if (LLAMA_OPENSSL)
+    find_package(OpenSSL)
+endif()
+
+set(TARGET_OMNI llama-omni-server)
+
+add_executable(${TARGET_OMNI}
+    server-omni.cpp
+    session.h
+    session.cpp
+    protocol.h
+    protocol.cpp
+    ws_handler.h
+    ws_handler.cpp
+)
+install(TARGETS ${TARGET_OMNI} RUNTIME)
+
+target_link_libraries(${TARGET_OMNI} PRIVATE omni llama-common cpp-httplib ${CMAKE_THREAD_LIBS_INIT})
+
+set(OMNI_DEFAULT_REF_AUDIO ${CMAKE_SOURCE_DIR}/tools/omni/assets/default_ref_audio/default_ref_audio.wav)
+set(OMNI_DEFAULT_REF_AUDIO_HPP ${CMAKE_CURRENT_BINARY_DIR}/default_ref_audio.wav.hpp)
+add_custom_command(
+    OUTPUT  ${OMNI_DEFAULT_REF_AUDIO_HPP}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${OMNI_DEFAULT_REF_AUDIO} -DOUTPUT=${OMNI_DEFAULT_REF_AUDIO_HPP} -P ${CMAKE_SOURCE_DIR}/scripts/xxd.cmake
+    DEPENDS ${OMNI_DEFAULT_REF_AUDIO} ${CMAKE_SOURCE_DIR}/scripts/xxd.cmake
+    COMMENT "Embedding the O5 default reference audio")
+set_source_files_properties(ws_handler.cpp PROPERTIES OBJECT_DEPENDS ${OMNI_DEFAULT_REF_AUDIO_HPP})
+if (LLAMA_OPENSSL AND OpenSSL_FOUND)
+    target_link_libraries(${TARGET_OMNI} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(${TARGET_OMNI} PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+endif()
+target_compile_features(${TARGET_OMNI} PRIVATE cxx_std_17)
+target_include_directories(${TARGET_OMNI} PRIVATE ${CMAKE_SOURCE_DIR})
+target_include_directories(${TARGET_OMNI} PRIVATE ${CMAKE_SOURCE_DIR}/vendor/cpp-httplib)
+target_include_directories(${TARGET_OMNI} PRIVATE ${CMAKE_SOURCE_DIR}/vendor)
+target_include_directories(${TARGET_OMNI} PRIVATE ${CMAKE_SOURCE_DIR}/tools/omni)
+
+# llama-tts-server executable (standalone VoxCPM2 TTS HTTP API)
+
+set(TARGET_VOXCPM2 llama-tts-server)
+
+add_executable(${TARGET_VOXCPM2} server-voxcpm2.cpp)
+install(TARGETS ${TARGET_VOXCPM2} RUNTIME)
+
+target_link_libraries(${TARGET_VOXCPM2} PRIVATE voxcpm2_runtime llama-common cpp-httplib ${CMAKE_THREAD_LIBS_INIT})
+if (LLAMA_OPENSSL AND OpenSSL_FOUND)
+    target_link_libraries(${TARGET_VOXCPM2} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(${TARGET_VOXCPM2} PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+endif()
+target_compile_features(${TARGET_VOXCPM2} PRIVATE cxx_std_17)
+target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR})
+target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR}/vendor/cpp-httplib)
+target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR}/vendor)
+target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR}/tools/omni)
+target_include_directories(${TARGET_VOXCPM2} PRIVATE ${CMAKE_SOURCE_DIR}/tools/omni/voxcpm2)

@@ -1,5 +1,9 @@
 #include "voxcpm2_transformer.h"
 
+#ifndef ggml_mul_mat_set_prec
+#define ggml_mul_mat_set_prec(node, prec) ((void) (node), (void) (prec))
+#endif
+
 #include "log.h"
 
 #define GGML_KQ_MASK_PAD 256

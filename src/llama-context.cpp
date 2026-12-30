@@ -5122,6 +5122,27 @@ llama_pos llama_memory_seq_pos_max(
     return mem->seq_pos_max(seq_id);
 }
 
+void llama_memory_set_mrope_shift(llama_memory_t mem, bool enable) {
+    if (!mem) {
+        return;
+    }
+    mem->set_mrope_shift(enable);
+}
+
+bool llama_memory_update(llama_context * ctx) {
+    return ctx->memory_update(false);
+}
+
+void llama_memory_recr_tail_set_pos(
+        llama_memory_t mem,
+          llama_seq_id seq_id,
+             llama_pos pos) {
+    if (!mem) {
+        return;
+    }
+    mem->seq_recr_tail_set_pos(seq_id, pos);
+}
+
 bool llama_memory_can_shift(llama_memory_t mem) {
     if (!mem) {
         return false;
